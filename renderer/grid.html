@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
+<title>DockPad</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body {
@@ -48,8 +49,40 @@
     gap: 14px;
   }
   #searchWrap {
+    position: relative;
     width: 420px;
   }
+  #searchIcon {
+    position: absolute;
+    left: 14px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 16px;
+    height: 16px;
+    color: var(--tool-ink-faint, rgba(0, 0, 0, 0.42));
+    pointer-events: none;
+  }
+  #searchClear {
+    position: absolute;
+    right: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 22px;
+    height: 22px;
+    border: none;
+    border-radius: 50%;
+    background: rgba(128, 128, 136, 0.22);
+    color: var(--tool-ink, #17171a);
+    font-size: 13px;
+    line-height: 1;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.14s ease;
+  }
+  #searchClear.on { display: flex; }
+  #searchClear:hover { background: rgba(128, 128, 136, 0.36); }
 
   /* 排序按钮：和右边 ⊙ 外观按钮同一套视觉，放在它左边 */
   #sortBtn {
@@ -277,6 +310,45 @@
   #pickFoot { display: flex; align-items: center; gap: 8px; }
   #pickFoot .gap { flex: 1; }
 
+  /* 冲突项：默认折叠在列表下方，只有扫到重复时才显示 */
+  #pickDup {
+    display: none;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding: 8px 10px;
+    border-radius: 9px;
+    background: rgba(255, 159, 10, 0.14);
+    border: 1px solid rgba(255, 159, 10, 0.4);
+    font-size: 12.5px;
+  }
+  #pickDup.on { display: flex; }
+  #pickDupText { flex: 1; color: #7a5200; }
+  #pickDup button {
+    padding: 4px 9px;
+    font-size: 12px;
+    border-radius: 7px;
+    border: 1px solid rgba(0, 0, 0, 0.14);
+    background: rgba(255, 255, 255, 0.72);
+    cursor: pointer;
+  }
+  #pickDup button.on {
+    background: #0a84ff;
+    border-color: #0a84ff;
+    color: #fff;
+  }
+  /* 冲突行加一条左色条，和新增项在视觉上分开 */
+  .prow.dup { background: rgba(255, 159, 10, 0.08); }
+  .prow.dup .pname { color: #7a5200; }
+  .prow .ptag {
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(255, 159, 10, 0.22);
+    color: #7a5200;
+    flex: 0 0 auto;
+  }
+
   /* ---- 拖拽删除垃圾桶 + 批量管理 ---- */
   #trash {
     position: absolute;
@@ -412,7 +484,7 @@
     flex: 1 1 auto;
     width: 100%;
     height: 42px;
-    padding: 0 18px;
+    padding: 0 36px 0 38px;
     border-radius: 12px;
     /* 底色/文字在下面的主题块里按「面板底色 + 名字颜色」算，这里只是兜底 */
     border: 1px solid rgba(255, 255, 255, 0.3);
@@ -471,7 +543,9 @@
     align-items: center;
     justify-content: center;
     pointer-events: none;
+    transition: transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1);
   }
+  .app:hover .ic { transform: translateY(-2px); }
   .app .ic img {
     width: var(--grid-icon, 54px);
     height: var(--grid-icon, 54px);
@@ -514,8 +588,13 @@
       0 0 10px rgba(0, 0, 0, 0.6);
     pointer-events: none;
   }
-  .app:hover .nm { color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,1), 0 0 4px rgba(0,0,0,0.95), 0 0 12px rgba(0,0,0,0.85); }
-  .app:hover .nm { background: rgba(0, 0, 0, 0.52); }
+  .app:hover .nm {
+    color: #fff;
+    background: rgba(0, 0, 0, 0.48);
+    border-radius: 5px;
+    padding: 1px 6px;
+    text-shadow: 0 1px 3px rgba(0,0,0,1), 0 0 4px rgba(0,0,0,0.95);
+  }
 
   body.no-blur #veil { backdrop-filter: none; -webkit-backdrop-filter: none; }
 
@@ -550,6 +629,7 @@
     transition: background 0.15s ease, color 0.15s ease;
   }
   #settingsBtn:hover { background: rgba(255, 255, 255, 0.18); color: #fff; }
+  #settingsBtn svg { width: 18px; height: 18px; }
 
   /* 外观快捷面板：直接调 Dock 透明度和模糊，不用开设置窗 */
   #toneBtn {
@@ -771,6 +851,8 @@
   .dlg button:hover { background: rgba(0, 0, 0, 0.1); }
   .dlg button.primary { background: #0a84ff; border-color: #0a84ff; color: #fff; }
   .dlg button.primary:hover { background: #0070e0; }
+  .dlg button.danger { background: #e5484d; border-color: #e5484d; color: #fff; }
+  .dlg button.danger:hover { background: #d13438; }
   .dlg .derr { color: #d93025; }
 
   .group-input, .rename {
@@ -880,6 +962,12 @@
     <div class="dlg">
       <h3 id="pickTitle">选择要添加的应用</h3>
       <div class="dsub" id="pickSub"></div>
+      <!-- 冲突项的选择条：只在实际扫到重复项时出现 -->
+      <div id="pickDup">
+        <span id="pickDupText"></span>
+        <button id="pickDupSkip" class="on">跳过重复</button>
+        <button id="pickDupReplace">替换重复</button>
+      </div>
       <div id="pickList"></div>
       <div id="pickFoot">
         <button id="pickAll">全选</button>
@@ -908,7 +996,13 @@
 
   <div id="veil">
     <div id="dragBar" title="按住拖动面板"></div>
-    <div id="settingsBtn" title="设置">&#9881;</div>
+    <div id="settingsBtn" title="设置">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+           stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="3.2"/>
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+      </svg>
+    </div>
     <div id="sortBtn" title="排序方式：手动">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
            stroke-linecap="round" stroke-linejoin="round">
@@ -950,7 +1044,13 @@
     <div id="dropTip">松开即可导入 · 文件夹会建成同名分类</div>
     <div id="topbar">
       <div id="searchWrap">
+        <svg id="searchIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="7"/>
+          <path d="M20 20l-3.5-3.5"/>
+        </svg>
         <input id="search" type="text" placeholder="搜索应用…" autocomplete="off" spellcheck="false">
+        <button id="searchClear" type="button" title="清空搜索">✕</button>
       </div>
       <div id="tabs"></div>
     </div>
@@ -1105,7 +1205,7 @@
     dlgErr.textContent = '';
     dlgInput.style.display = 'none';
     dlgOk.textContent = o.okText || '删除';
-    dlgOk.classList.add('danger');
+    dlgOk.classList.toggle('danger', !o.onlyOk);
     dlgCancel.style.display = o.onlyOk ? 'none' : '';
     dlgEl.classList.add('on');
     return new Promise((resolve) => {
@@ -1719,6 +1819,17 @@
     ctxTarget = null;
   }
 
+  // 记录拖动开始那一刻的网格顺序。拖到分类标签上只是「改分类」，不该顺带把
+  // 拖动过程中被 dragover 挪动的其它图标顺序也一起存下来 —— 这里留一份基线，
+  // dragend 时如果判定是「分类移动」就还原。
+  let dragStartOrder = null;
+  // 拖到分类标签上时会置位，dragend 据此跳过 persistOrder 并把顺序还原
+  let dragMovedToGroup = false;
+
+  function snapshotOrder() {
+    return Array.from(gridEl.querySelectorAll('.app')).map((n) => n.dataset.path);
+  }
+
   function persistOrder() {
     const paths = Array.from(gridEl.querySelectorAll('.app')).map((n) => n.dataset.path);
     if (!paths.length) return;
@@ -1732,6 +1843,20 @@
     });
     // 自动排序下还能拖动 → 说明用户想自己排，切回手动，不然拖完就弹回原位
     if (sortMode !== 'manual') setSortMode('manual');
+  }
+
+  // 把网格还原成拖动开始前的顺序（不写盘、不动 sortMode）。
+  // 用于「这次拖动只改了分类」的情况：其它图标的位置变化一律作废。
+  function restoreOrder(snapshot) {
+    if (!snapshot || !snapshot.length) return;
+    const pos = new Map(snapshot.map((p, i) => [p, i]));
+    // 先按快照重排本地数据，再重绘，这样自动排序模式下也能回到原样
+    allApps.sort((a, b) => {
+      const ia = pos.has(a.path) ? pos.get(a.path) : Infinity;
+      const ib = pos.has(b.path) ? pos.get(b.path) : Infinity;
+      return ia - ib;
+    });
+    filter();
   }
 
   menuEl.addEventListener('click', async (e) => {
@@ -1882,27 +2007,74 @@
   const pickEl = document.getElementById('pick');
 
   function pickUpdateCount() {
-    const n = pickEl.querySelectorAll('#pickList input:checked').length;
-    document.getElementById('pickOk').textContent = n ? '添加 ' + n + ' 个' : '添加';
+    const boxes = [...pickEl.querySelectorAll('#pickList input:checked')];
+    const nDup = boxes.filter((cb) => cb.dataset.dup === '1').length;
+    const nNew = boxes.length - nDup;
+    const btn = document.getElementById('pickOk');
+    if (!boxes.length) {
+      // 一条都没勾：如果清单里全是重复项，用户会以为「添加」能点什么。
+      // 直接写清楚现在是「跳过」状态，让他知道要去点上面的「替换重复」。
+      btn.textContent = pickHasDup && pickDupMode === 'skip' ? '全部跳过' : '添加';
+      btn.disabled = false;
+      return;
+    }
+    // 文案要能一眼看出「新增几个、替换几个」，不然用户不知道替换是生效了
+    const parts = [];
+    if (nNew) parts.push('新增 ' + nNew);
+    if (nDup && pickDupMode === 'replace') parts.push('替换 ' + nDup);
+    btn.textContent = parts.length ? parts.join(' + ') + ' 个' : '添加';
+    if (nDup && pickDupMode === 'skip') btn.textContent = '添加 ' + nNew + ' 个';
   }
 
-  // candidates: [{path, name, group}]；返回勾选的 {path,name,group} 数组，取消返回 null
-  function pickApps(candidates) {
+  // 冲突处理策略：'skip' 跳过重复（默认）/ 'replace' 用新文件替换库里那条记录
+  let pickDupMode = 'skip';
+  // 当前这批候选里有没有冲突项（决定冲突条是否显示）
+  let pickHasDup = false;
+
+  function syncDupBar() {
+    const bar = document.getElementById('pickDup');
+    if (!pickHasDup) {
+      bar.classList.remove('on');
+      return;
+    }
+    const n = pickEl.querySelectorAll('#pickList .prow.dup').length;
+    document.getElementById('pickDupText').textContent =
+      '有 ' + n + ' 个已在库中（同名或同一文件）';
+    bar.classList.add('on');
+    document.getElementById('pickDupSkip').classList.toggle('on', pickDupMode === 'skip');
+    document.getElementById('pickDupReplace').classList.toggle('on', pickDupMode === 'replace');
+    pickUpdateCount();
+  }
+
+  // candidates: [{path, name, group, dup?, reason?, existing?}]
+  // opts.preferReplace: 全是重复项时默认停在「替换」，省得用户面对一屏灰条找按钮
+  // 返回勾选的 {path,name,group,replace} 数组；取消返回 null
+  function pickApps(candidates, opts) {
     const list = Array.isArray(candidates) ? candidates : [];
+    const preferReplace = !!(opts && opts.preferReplace);
     if (pickResolve) {
       const prev = pickResolve;
       pickResolve = null;
       prev([]);
     }
+    pickHasDup = list.some((c) => c && c.dup);
+    pickDupMode = preferReplace && pickHasDup ? 'replace' : 'skip';
+
     const wrap = document.getElementById('pickList');
     wrap.innerHTML = '';
     for (const c of list) {
       const row = document.createElement('label');
-      row.className = 'prow';
+      row.className = 'prow' + (c.dup ? ' dup' : '');
       const cb = document.createElement('input');
       cb.type = 'checkbox';
-      cb.checked = true;
+      // 冲突项默认不勾选，避免误覆盖；
+      // 但如果整批全是重复项（preferReplace），默认勾上 —— 用户要的就是替换
+      cb.checked = c.dup ? pickDupMode === 'replace' : true;
       cb.value = c.path;
+      cb.dataset.dup = c.dup ? '1' : '';
+      cb.dataset.group = c.group && c.group !== '__root__' ? c.group : '';
+      // 冲突项记下库里那条记录的路径，替换时用它精确定位（新文件名可能也变了）
+      if (c.existingPath) cb.dataset.existingPath = c.existingPath;
       cb.addEventListener('click', (e) => {
         e.stopPropagation();
         pickUpdateCount();
@@ -1910,18 +2082,33 @@
       const sp = document.createElement('span');
       sp.className = 'pname';
       sp.textContent = c.name || c.path;
+      row.appendChild(cb);
+      row.appendChild(sp);
+
+      if (c.dup) {
+        const tag = document.createElement('span');
+        tag.className = 'ptag';
+        tag.textContent = c.reason === 'path' ? '同一文件' : '同名';
+        row.appendChild(tag);
+        if (c.existing && c.existing.path && c.existing.path !== c.path) {
+          row.title = '库中已有：' + c.existing.path;
+        }
+      }
+
       const gp = document.createElement('span');
       gp.className = 'pgroup';
       if (c.group && c.group !== '__root__') gp.textContent = '→ ' + c.group;
-      row.appendChild(cb);
-      row.appendChild(sp);
       row.appendChild(gp);
       wrap.appendChild(row);
     }
+
+    const nFresh = list.filter((c) => !c.dup).length;
+    const nDup = list.filter((c) => c.dup).length;
     document.getElementById('pickSub').textContent = list.length
-      ? '共 ' + list.length + ' 个，勾选要加入的（默认全选）'
+      ? '新增 ' + nFresh + ' 个' + (nDup ? '，重复 ' + nDup + ' 个' : '') + '（新条目默认全选）'
       : '';
     pickEl.classList.add('on');
+    syncDupBar();
     pickUpdateCount();
     return new Promise((resolve) => {
       pickResolve = resolve;
@@ -1934,11 +2121,14 @@
       chosen = [...pickEl.querySelectorAll('#pickList input:checked')].map((cb) => {
         const row = cb.closest('.prow');
         const nameEl = row ? row.querySelector('.pname') : null;
-        const grpEl = row ? row.querySelector('.pgroup') : null;
+        const isDup = cb.dataset.dup === '1';
         return {
           path: cb.value,
           name: nameEl ? nameEl.textContent : '',
-          group: grpEl ? grpEl.textContent.replace('→ ', '') : '',
+          group: cb.dataset.group || '',
+          // 只有冲突项、且用户选了「替换」才带这个标记
+          replace: !!(isDup && pickDupMode === 'replace'),
+          existingPath: cb.dataset.existingPath || '',
         };
       });
     }
@@ -1947,6 +2137,26 @@
     pickResolve = null;
     if (r) r(chosen);
   }
+
+  // 切换「跳过 / 替换」时同步冲突项的勾选状态：
+  // 跳过 → 冲突项不参与导入，取消勾选；替换 → 冲突项就是操作对象，全部勾上。
+  function applyDupMode(mode) {
+    pickDupMode = mode === 'replace' ? 'replace' : 'skip';
+    pickEl.querySelectorAll('#pickList input').forEach((cb) => {
+      if (cb.dataset.dup !== '1') return;
+      cb.checked = pickDupMode === 'replace';
+    });
+    syncDupBar();
+  }
+
+  document.getElementById('pickDupSkip').addEventListener('click', (e) => {
+    e.stopPropagation();
+    applyDupMode('skip');
+  });
+  document.getElementById('pickDupReplace').addEventListener('click', (e) => {
+    e.stopPropagation();
+    applyDupMode('replace');
+  });
 
   document.getElementById('pickOk').addEventListener('click', (e) => {
     e.stopPropagation();
@@ -1958,7 +2168,11 @@
   });
   document.getElementById('pickAll').addEventListener('click', (e) => {
     e.stopPropagation();
-    pickEl.querySelectorAll('#pickList input').forEach((cb) => { cb.checked = true; });
+    pickEl.querySelectorAll('#pickList input').forEach((cb) => {
+      // 全选也要尊重当前策略：跳过模式下不选冲突项
+      if (cb.dataset.dup === '1' && pickDupMode === 'skip') return;
+      cb.checked = true;
+    });
     pickUpdateCount();
   });
   document.getElementById('pickNone').addEventListener('click', (e) => {
@@ -2024,12 +2238,24 @@
       document.body.classList.add('dragging-app'); // 让垃圾桶现身
       e.dataTransfer.effectAllowed = 'move';
       try { e.dataTransfer.setData('text/plain', app.path); } catch (err) { /* ignore */ }
+      // 记下拖动前的顺序，并清掉上一轮的「分类移动」标记
+      dragStartOrder = snapshotOrder();
+      dragMovedToGroup = false;
     });
     el.addEventListener('dragend', () => {
       el.classList.remove('dragging');
       document.body.classList.remove('dragging-app');
       trashEl.classList.remove('hot');
       dragEl = null;
+      // 这次拖动只是把应用拖进了某个分类 → 顺序和排序模式都不该动。
+      // 拖动过程中 dragover 会把别的图标挤开，那些位置变化全部还原。
+      if (dragMovedToGroup) {
+        dragMovedToGroup = false;
+        restoreOrder(dragStartOrder);
+        dragStartOrder = null;
+        return;
+      }
+      dragStartOrder = null;
       persistOrder();
     });
     el.addEventListener('dragover', (e) => {
@@ -2082,10 +2308,16 @@
     passwordGroups = pw;
     tabsEl.innerHTML = '';
 
-    const make = (label, value, locked) => {
+    // label 是**纯分类名**，数字由这里统一拼。以前把 '工具 23' 整个当 label，
+    // refreshTabCounts 再拼一次就变成 '工具 23 25' —— 两个数字。
+    const make = (label, value, locked, count) => {
       const b = document.createElement('button');
       b.className = 'tab' + (currentGroup === value ? ' active' : '') + (locked ? ' locked' : '');
-      b.innerHTML = (locked ? LOCK_SVG : '') + label;
+      b.dataset.group = value;
+      b.dataset.label = label;
+      b.textContent = '';
+      if (locked) b.insertAdjacentHTML('beforeend', LOCK_SVG);
+      b.appendChild(document.createTextNode(label + ' ' + count));
       b.addEventListener('click', async (e) => {
         e.stopPropagation();
         if (!(await ensureGroupAccess(value))) return;
@@ -2113,18 +2345,33 @@
           b.classList.remove('drop');
           const src = e.dataTransfer.getData('text/plain');
           if (!src) return;
+          // 只要是拖到分类标签上，这次拖动就只算「改分类」：
+          // 顺序还原、也不进入手动排序（由 dragend 统一处理）。
+          // 注意成功和失败都要还原 —— 失败时图标同样已经被拖动的 dragover 挤开了，
+          // 留着那个乱序没有意义。
+          dragMovedToGroup = true;
           const res = await window.dockpad.moveToGroup(src, value);
-          if (!res || !res.ok) notice((res && res.error) || '移动失败');
+          if (!res || !res.ok) {
+            // 改分类没成功：dragend 照样会还原顺序，这里只负责提示
+            notice((res && res.error) || '移动失败');
+            return;
+          }
+          // 成功：本地更新那一项的分类，并刷新标签页计数。
+          // 这里不发 apps-reset、不重建整页，否则会把刚还原的顺序又冲乱。
+          const hit = allApps.find((a) => a.path === src);
+          if (hit) hit.group = value;
+          refreshTabCounts();
+          filter();
         });
       }
       return b;
     };
 
     const visibleCount = allApps.filter((a) => !lockedGroups.includes(a.group)).length;
-    tabsEl.appendChild(make('全部 ' + visibleCount, '', false));
+    tabsEl.appendChild(make('全部', '', false, visibleCount));
     groups.forEach((g) => {
       const n = allApps.filter((a) => a.group === g).length;
-      tabsEl.appendChild(make(g + ' ' + n, g, lockedGroups.includes(g)));
+      tabsEl.appendChild(make(g, g, lockedGroups.includes(g), n));
     });
 
     const addBtn = document.createElement('button');
@@ -2150,6 +2397,25 @@
         });
       }
     }
+  }
+
+  // 分类移动后只更新标签页上的数量，不重建整页（重建会把拖动还原好的顺序冲掉）。
+  // 分类名和值都在建标签时存进 dataset 了，这里直接用，不去解析显示文本。
+  function refreshTabCounts() {
+    const visibleCount = allApps.filter((a) => !lockedGroups.includes(a.group)).length;
+    tabsEl.querySelectorAll('.tab').forEach((b) => {
+      if (b.classList.contains('add')) return;
+      const value = b.dataset.group;
+      if (value === undefined) return;
+      const label = b.dataset.label || '';
+      const n = value ? allApps.filter((a) => a.group === value).length : visibleCount;
+      // 只换文本节点，保留前面可能存在的锁图标 SVG
+      const hasLock = !!b.querySelector('svg');
+      b.textContent = '';
+      if (hasLock) b.insertAdjacentHTML('beforeend', LOCK_SVG);
+      b.appendChild(document.createTextNode(label + ' ' + n));
+      b.dataset.label = label;
+    });
   }
 
   // 正在新建的分类名：null = 没在新建；'' = 刚点开还没输入
@@ -2244,6 +2510,7 @@
     await buildTabs();
     filter();
     searchEl.value = '';
+    syncSearchClear();
     searchEl.focus();
   }
 
@@ -2288,9 +2555,33 @@
     }
   }, true);
 
-  searchEl.addEventListener('input', filter);
+  const searchClearEl = document.getElementById('searchClear');
+  function syncSearchClear() {
+    searchClearEl.classList.toggle('on', !!searchEl.value);
+  }
+  searchClearEl.addEventListener('click', (e) => {
+    e.stopPropagation();
+    searchEl.value = '';
+    syncSearchClear();
+    filter();
+    searchEl.focus();
+  });
+
+  searchEl.addEventListener('input', () => {
+    syncSearchClear();
+    filter();
+  });
   searchEl.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') window.dockpad.hideGrid();
+    if (e.key === 'Escape') {
+      if (searchEl.value) {
+        e.stopPropagation();
+        searchEl.value = '';
+        syncSearchClear();
+        filter();
+        return;
+      }
+      return; // 交给全局 Escape 处理器按层级收起浮层或面板
+    }
     if (e.key === 'Enter') {
       const first = gridEl.querySelector('.app');
       if (first) first.click();
@@ -2319,12 +2610,20 @@
   });
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    if (sortMenu.classList.contains('on')) {
-      closeSortMenu();
+    if (pickEl.classList.contains('on')) {
+      closePick(null);
       return;
     }
     if (dlgEl.classList.contains('on')) {
       closeDialog(null);
+      return;
+    }
+    if (sortMenu.classList.contains('on')) {
+      closeSortMenu();
+      return;
+    }
+    if (tonePanel.classList.contains('on')) {
+      toggleTone(false);
       return;
     }
     if (groupMenuEl.classList.contains('on')) {
@@ -2333,6 +2632,10 @@
     }
     if (menuEl.classList.contains('on')) {
       closeMenu();
+      return;
+    }
+    if (batchMode) {
+      exitBatch();
       return;
     }
     window.dockpad.hideGrid();
@@ -2348,6 +2651,16 @@
   });
 
   window.dockpad.onAppsReset(() => load());
+
+  // 从本面板或 Dock 启动了一个应用：只把那一项的时间换掉再重排，
+  // 不整页重建（重建会丢焦点、把搜索框清空）。
+  window.dockpad.onUsageChanged(({ path: usedPath, lastUsed }) => {
+    if (!usedPath) return;
+    const hit = allApps.find((a) => a.path === usedPath);
+    if (!hit) return;
+    hit.lastUsed = lastUsed || Date.now();
+    if (sortMode === 'recent') filter();
+  });
 
   window.addEventListener('focus', () => {
     searchEl.focus();

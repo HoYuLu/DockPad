@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
+<title>DockPad 设置</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body {
@@ -92,7 +93,9 @@
     border: 1px solid rgba(255,255,255,0.06);
     border-radius: 9px;
     margin-bottom: 6px;
+    transition: background .15s ease, border-color .15s ease;
   }
+  .row:hover { background: rgba(255,255,255,0.075); border-color: rgba(255,255,255,0.10); }
   .row .label { font-size: 13px; }
   .row .hint { font-size: 11px; color: rgba(255,255,255,0.45); margin-top: 2px; }
   .row .val {
@@ -577,10 +580,20 @@
 
   async function loadLib() {
     const info = await window.dockpad.getLibraryInfo();
-    $('libInfo').innerHTML =
-      '<b>' + info.apps + '</b> 个应用 · <b>' + info.groups.length + '</b> 个分类' +
-      (info.groups.length ? '（' + info.groups.join(' / ') + '）' : '') +
-      '<div id="libPath">库文件：' + info.file + '</div>';
+    const box = $('libInfo');
+    box.textContent = '';
+    const b1 = document.createElement('b');
+    b1.textContent = String(info.apps);
+    const b2 = document.createElement('b');
+    b2.textContent = String(info.groups.length);
+    box.appendChild(b1);
+    box.appendChild(document.createTextNode(' 个应用 · '));
+    box.appendChild(b2);
+    box.appendChild(document.createTextNode(' 个分类' + (info.groups.length ? '（' + info.groups.join(' / ') + '）' : '')));
+    const pathEl = document.createElement('div');
+    pathEl.id = 'libPath';
+    pathEl.textContent = '库文件：' + info.file;
+    box.appendChild(pathEl);
   }
 
   $('scanApps').addEventListener('click', async () => {
@@ -592,10 +605,12 @@
       const res = await window.dockpad.scanApps();
       if (!res || res.canceled) return;
       if (res.ok === false) return toast(res.error || '扫描失败');
-      if (!res.scanned) return toast('这个文件夹里没找到可用的程序');
-      const parts = ['新增 ' + res.added + ' 个'];
+      if (res.scanned === 0 && !res.added && !res.replaced) return toast('这个文件夹里没找到可用的程序');
+      const parts = [];
+      if (res.added) parts.push('新增 ' + res.added + ' 个');
+      if (res.replaced) parts.push('替换 ' + res.replaced + ' 个');
       if (res.duplicate) parts.push('跳过已存在 ' + res.duplicate + ' 个');
-      toast(parts.join('，'));
+      toast(parts.length ? parts.join('，') : '没有新增或替换的应用');
       loadLib();
     } finally {
       btn.disabled = false;
@@ -605,8 +620,12 @@
 
   $('import').addEventListener('click', async () => {
     const res = await window.dockpad.importFolder();
-    if (!res || res.ok === false) return toast(res && res.error ? res.error : '导入失败');
-    toast(res.added ? '新增 ' + res.added + ' 个应用' : '没有新应用可导入');
+    if (!res || res.canceled) return;
+    if (res.ok === false) return toast(res.error || '导入失败');
+    const parts = [];
+    if (res.added) parts.push('新增 ' + res.added + ' 个');
+    if (res.replaced) parts.push('替换 ' + res.replaced + ' 个');
+    toast(parts.length ? parts.join('，') : '没有新应用可导入');
     loadLib();
   });
 

@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
+<title>DockPad</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body {
@@ -134,8 +135,6 @@
   #deskBtn.off svg .slash { display: inline; }
   #deskBtn.off svg { opacity: 0.66; }
   #deskBtn.busy { opacity: 0.5; }
-
-  /* 此电脑：和左右两个按钮同样的 25px 画布，描边略细一点，别看着比邻居粗 */
 
   /* 此电脑：和左右两个按钮同样的 25px 画布，描边略细一点，别看着比邻居粗 */
   #pcBtn svg, #taskBtn svg { width: 25px; height: 25px; }
@@ -314,7 +313,9 @@
       e.preventDefault();
       if (!dragEl || dragEl === el) return;
       const rect = el.getBoundingClientRect();
-      const after = e.clientX - rect.left > rect.width / 2;
+      const after = vertical
+        ? e.clientY - rect.top > rect.height / 2
+        : e.clientX - rect.left > rect.width / 2;
       const parent = el.parentNode;
       if (after) parent.insertBefore(dragEl, el.nextSibling);
       else parent.insertBefore(dragEl, el);

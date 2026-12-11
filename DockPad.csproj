@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>DockPad</AssemblyName>
+    <RootNamespace>DockPad</RootNamespace>
+    <Product>DockPad</Product>
+    <Title>DockPad</Title>
+    <Description>Windows 桌面 Dock 栏 + 可搜索应用启动面板</Description>
+    <Version>2.0.0</Version>
+    <ApplicationIcon>icon.ico</ApplicationIcon>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3124.44" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="icon.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="preload-wv2.js" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="renderer\**\*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
