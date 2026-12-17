@@ -43,6 +43,8 @@ internal static class Win32Native
     [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int dwProcessId);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
     [DllImport("dwmapi.dll")] public static extern int DwmExtendFrameIntoClientArea(IntPtr hWnd, ref MARGINS margins);
     [DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int state);
@@ -150,6 +152,77 @@ internal static class Win32Native
                     }
                 }
                 finally { p.Dispose(); }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    // ---- 原生窗口缩略图（PrintWindow PW_RENDERFULLCONTENT，替代失效的 WGC）----
+    public static string CaptureWindowThumb(string procName, int maxW = 420, int maxH = 260)
+    {
+        if (string.IsNullOrWhiteSpace(procName)) return "";
+        try
+        {
+            IntPtr hwnd = IntPtr.Zero;
+            foreach (var p in Process.GetProcessesByName(procName))
+            {
+                try
+                {
+                    var h = p.MainWindowHandle;
+                    if (h != IntPtr.Zero && IsWindowVisible(h) && !IsIconic(h))
+                    {
+                        hwnd = h;
+                        break;
+                    }
+                }
+                finally { p.Dispose(); }
+            }
+            if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out var r)) return "";
+            int w = r.Right - r.Left, hgt = r.Bottom - r.Top;
+            if (w < 40 || hgt < 40 || w > 8192 || hgt > 8192) return "";
+
+            using var full = new System.Drawing.Bitmap(w, hgt, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using (var g = System.Drawing.Graphics.FromImage(full))
+            {
+                var hdc = g.GetHdc();
+                bool ok;
+                try { ok = PrintWindow(hwnd, hdc, 2); } // PW_RENDERFULLCONTENT = 2
+                finally { g.ReleaseHdc(hdc); }
+                if (!ok) return "";
+            }
+            double k = Math.Min(1.0, Math.Min((double)maxW / w, (double)maxH / hgt));
+            int tw = Math.Max(1, (int)Math.Round(w * k));
+            int th = Math.Max(1, (int)Math.Round(hgt * k));
+            using var scaled = new System.Drawing.Bitmap(tw, th, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using (var g2 = System.Drawing.Graphics.FromImage(scaled))
+            {
+                g2.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g2.DrawImage(full, 0, 0, tw, th);
+            }
+            using var ms = new MemoryStream();
+            scaled.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+            return "data:image/png;base64," + Convert.ToBase64String(ms.ToArray());
+        }
+        catch { return ""; }
+    }
+
+    public static bool RevealInExplorer(string targetPath)
+    {
+        if (string.IsNullOrWhiteSpace(targetPath)) return false;
+        try
+        {
+            string real = targetPath;
+            if (File.Exists(real))
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{real}\"") { UseShellExecute = true });
+                return true;
+            }
+            var dir = Path.GetDirectoryName(real);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
+                return true;
             }
         }
         catch { }

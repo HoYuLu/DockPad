@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Web.WebView2.Core;
+using Microsoft.Win32;
 
 namespace DockPad;
 
@@ -98,6 +99,7 @@ internal sealed class DockApp : ApplicationContext
 
             await CreateDockAsync();
             RegisterShortcuts();
+            SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
             _dodgeTimer.Start();
             _autoHideTimer.Start();
             StartWakePipeServer();
@@ -287,10 +289,51 @@ internal sealed class DockApp : ApplicationContext
         _gridCloseTimer.Start();
     }
 
+    private static double DpiScale(WebWindow? w) => (w != null && !w.IsDisposed && w.DeviceDpi > 0 ? w.DeviceDpi : 96) / 96.0;
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        if (_dockWin == null || _dockWin.IsDisposed) return;
+        try
+        {
+            _dockWin.BeginInvoke(() =>
+            {
+                if (_dockWin == null || _dockWin.IsDisposed) return;
+                var b = _dockWin.Bounds;
+                var area = Screen.FromRectangle(b).WorkingArea;
+                if (!AreaLooksSane(area)) return;
+                int x = b.X, y = b.Y;
+                if (IsVertical(_dockOrient))
+                {
+                    x = _dockOrient == "left" ? area.X + 2 : area.Right - b.Width - 2;
+                    y = Math.Clamp(y, area.Y, area.Bottom - 60);
+                }
+                else
+                {
+                    x = Math.Clamp(x, area.X - b.Width + 120, area.Right - 120);
+                    y = Math.Clamp(y, area.Y, area.Bottom - 48);
+                }
+                if (x != b.X || y != b.Y)
+                {
+                    _orientBusy = true;
+                    _dockWin.Location = new Point(x, y);
+                    SaveDockPos(x, y, _dockOrient);
+                    ResetOrientBusySoon(200);
+                }
+            });
+        }
+        catch { }
+    }
+
     private void FinishGridClose()
     {
         _gridClosing = false;
-        if (_gridWin != null && !_gridWin.IsDisposed && _gridWin.Visible) _gridWin.Hide();
+        if (_gridWin != null && !_gridWin.IsDisposed && _gridWin.Visible)
+        {
+            _gridWin.Hide();
+            // 隐藏后立即挂起渲染进程释放内存，90 秒后再彻底销毁
+            _ = _gridWin.SuspendAsync();
+        }
         RestorePanelBounds();
         _gridIdleTimer.Stop();
         _gridIdleTimer.Start();
@@ -336,10 +379,13 @@ internal sealed class DockApp : ApplicationContext
         await EnsurePreviewAsync();
         if (_previewWin == null || _previewWin.IsDisposed) return false;
 
+        double s = DpiScale(_dockWin);
+        int pxAnchorX = (int)Math.Round(anchorX * s);
+        int pxAnchorY = (int)Math.Round(anchorY * s);
         int est = label.Sum(ch => ch > 255 ? 13 : 7);
-        int w = !string.IsNullOrEmpty(url) ? 380 : Math.Clamp((textW > 0 ? textW : est) + 22, 64, 320);
-        int h = !string.IsNullOrEmpty(url) ? 252 : 30;
-        int gap = !string.IsNullOrEmpty(url) ? 8 : 16;
+        int w = (int)Math.Round((!string.IsNullOrEmpty(url) ? 380 : Math.Clamp((textW > 0 ? textW : est) + 22, 64, 320)) * s);
+        int h = (int)Math.Round((!string.IsNullOrEmpty(url) ? 252 : 30) * s);
+        int gap = (int)Math.Round((!string.IsNullOrEmpty(url) ? 8 : 16) * s);
 
         var db = _dockWin.Bounds;
         var area = Screen.FromRectangle(db).WorkingArea;
@@ -347,11 +393,11 @@ internal sealed class DockApp : ApplicationContext
         if (IsVertical(_dockOrient))
         {
             x = _dockOrient == "left" ? db.Right + gap : db.Left - w - gap;
-            y = (anchorY > 0 ? anchorY : db.Top + db.Height / 2) - h / 2;
+            y = (pxAnchorY > 0 ? pxAnchorY : db.Top + db.Height / 2) - h / 2;
         }
         else
         {
-            x = anchorX - w / 2;
+            x = pxAnchorX - w / 2;
             y = db.Top - h - gap;
             if (y < area.Top + 8) y = db.Bottom + gap;
         }
@@ -532,6 +578,7 @@ internal sealed class DockApp : ApplicationContext
 
     private void PollTaskbarDodge()
     {
+        if (Win32Native.IsFullScreenAppActive()) return;
         if (_dockWin == null || _dockWin.IsDisposed || !_dockWin.Visible || _settings.Get().autoHide || _dockOrient != "h")
         {
             if (_dockDodged) RestoreDockDodge();
@@ -584,6 +631,7 @@ internal sealed class DockApp : ApplicationContext
 
     private void TickAutoHide()
     {
+        if (Win32Native.IsFullScreenAppActive()) return;
         if (_dockWin == null || _dockWin.IsDisposed) return;
         if (_dockLastHoverAt == DateTime.MinValue) _dockLastHoverAt = DateTime.UtcNow;
         var s = _settings.Get();
@@ -684,8 +732,21 @@ internal sealed class DockApp : ApplicationContext
         autoItem.Click += (_, _) => Win32Native.SetAutoStart(autoItem.Checked, Application.ExecutablePath);
         m.Items.Add(autoItem);
         m.Items.Add(new ToolStripSeparator());
+        m.Items.Add("重启 DockPad", null, (_, _) => RestartApp());
         m.Items.Add("退出", null, (_, _) => QuitApp());
         return m;
+    }
+
+    private void NotifyBalloon(string body)
+    {
+        if (_tray == null || string.IsNullOrWhiteSpace(body)) return;
+        try { _tray.ShowBalloonTip(2500, "DockPad", body, ToolTipIcon.None); } catch { }
+    }
+
+    private void RestartApp()
+    {
+        Program.RestartRequested = true;
+        QuitApp();
     }
 
     private void MakeTray()
@@ -779,7 +840,11 @@ internal sealed class DockApp : ApplicationContext
 
         var outRes = _apps.Library.AddPickedApps(chosen);
         foreach (var (o, n) in outRes.migrated) _apps.MigratePath(o, n);
-        if (outRes.added > 0 || outRes.replaced > 0) { _apps.InvalidateCache(); BroadcastAppsReset(); }
+        if (outRes.added > 0 || outRes.replaced > 0)
+        {
+            _apps.InvalidateCache(); BroadcastAppsReset();
+            NotifyBalloon($"扫描完成：新增 {outRes.added} 个" + (outRes.replaced > 0 ? $"，替换 {outRes.replaced} 个" : ""));
+        }
         return new { ok = true, scanned = plan.scanned, added = outRes.added, replaced = outRes.replaced, duplicate = outRes.duplicate };
     }
 
@@ -806,7 +871,11 @@ internal sealed class DockApp : ApplicationContext
 
         var outRes = _apps.Library.ImportPicked(chosen);
         foreach (var (o, n) in outRes.migrated) _apps.MigratePath(o, n);
-        if (outRes.added > 0 || outRes.replaced > 0) { _apps.InvalidateCache(); BroadcastAppsReset(); }
+        if (outRes.added > 0 || outRes.replaced > 0)
+        {
+            _apps.InvalidateCache(); BroadcastAppsReset();
+            NotifyBalloon($"导入完成：新增 {outRes.added} 个" + (outRes.replaced > 0 ? $"，替换 {outRes.replaced} 个" : ""));
+        }
         return new { ok = true, added = outRes.added, replaced = outRes.replaced };
     }
 
@@ -893,16 +962,20 @@ internal sealed class DockApp : ApplicationContext
                 { var ps = ParseStrList(args, 0); _apps.Library.SetOrder(ps); _apps.InvalidateCache(); _dockWin?.SendEvent("apps-reset"); return true; }
             case "save-dock-order":
                 { _apps.SaveDockOrder(ParseStrList(args, 0)); _dockWin?.SendEvent("apps-reset"); return true; }
-            case "window-thumb": return "";
+            case "save-group-order":
+                { _apps.Library.SetGroupOrder(ParseStrList(args, 0)); return true; }
+            case "reveal-path":
+                return Win32Native.RevealInExplorer(S(0));
+            case "window-thumb":
+                return await Task.Run(() => _apps.WindowThumbFor(S(0)));
             case "pick-icon":
                 _nativeDialogOpen = true;
                 try
                 {
                     using var dlg = new OpenFileDialog { Title = "选择图标图片", Filter = "图片|*.png;*.ico;*.jpg;*.jpeg;*.webp;*.bmp" };
                     if (dlg.ShowDialog() != DialogResult.OK) return "";
-                    var url = IconExtractor.IconFromImageFile(dlg.FileName, 256);
+                    var url = _apps.Icons.SaveCustomIconFromFile(S(0), dlg.FileName);
                     if (string.IsNullOrEmpty(url)) return "";
-                    _apps.Icons.SetCustomIcon(S(0), url);
                     _apps.InvalidateCache();
                     BroadcastAppsReset();
                     return url;
@@ -932,7 +1005,8 @@ internal sealed class DockApp : ApplicationContext
                 { var ps = _apps.RemoveFromDock(S(0)); BroadcastAppsReset(); return new { ok = true, paths = ps }; }
             case "show-preview":
                 if (!_settings.Get().hoverPreview) return false;
-                return await ShowTipCardAsync("", S(1), I(2), I(3), I(4));
+                var thumb = await Task.Run(() => _apps.WindowThumbFor(S(0)));
+                return await ShowTipCardAsync(thumb, S(1), I(2), I(3), I(4));
             case "show-name-tip":
                 return await ShowTipCardAsync("", S(0), I(1), I(2), I(3));
             case "launch":
@@ -1063,7 +1137,11 @@ internal sealed class DockApp : ApplicationContext
                 }
             }
         }
-        if (added > 0 || replaced > 0) { _apps.InvalidateCache(); BroadcastAppsReset(); }
+        if (added > 0 || replaced > 0)
+        {
+            _apps.InvalidateCache(); BroadcastAppsReset();
+            NotifyBalloon($"已导入：新增 {added} 个" + (replaced > 0 ? $"，替换 {replaced} 个" : ""));
+        }
         return new { added, replaced, skipped, folders, errors };
     }
 
@@ -1086,6 +1164,7 @@ internal sealed class DockApp : ApplicationContext
 
     private void QuitApp()
     {
+        SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         _pipeCts.Cancel();
         UnregisterAllShortcuts();
         _dodgeTimer.Stop();

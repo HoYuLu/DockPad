@@ -39,8 +39,6 @@ internal sealed class LibraryStore
 {
     public const string RootGroup = "未分类";
     private static readonly string[] Exts = { ".lnk", ".url" };
-    private static readonly string[] GroupOrder = { "yoss", "免UAC", "娱乐", "工具" };
-    private static readonly CompareInfo ZhCompare = new CultureInfo("zh-CN").CompareInfo;
     private static readonly Regex InvalidNameRe = new(@"[\\/:*?""<>|]", RegexOptions.Compiled);
     private static readonly Regex[] ExeSkipRe =
     {
@@ -83,20 +81,9 @@ internal sealed class LibraryStore
 
     public static string BaseName(string p) => Path.GetFileNameWithoutExtension(p ?? "").Trim();
 
-    private static List<string> SortGroups(IEnumerable<string> list)
-    {
-        var arr = list.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct().ToList();
-        arr.Sort((x, y) =>
-        {
-            int ix = Array.IndexOf(GroupOrder, x);
-            int iy = Array.IndexOf(GroupOrder, y);
-            if (ix != -1 && iy != -1) return ix.CompareTo(iy);
-            if (ix != -1) return -1;
-            if (iy != -1) return 1;
-            return ZhCompare.Compare(x, y, CompareOptions.StringSort);
-        });
-        return arr;
-    }
+    // 保留用户当前的分类顺序，只做去重与空白过滤（不再用硬编码顺序覆盖）
+    private static List<string> CleanGroups(IEnumerable<string> list) =>
+        list.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct().ToList();
 
     public LibraryData Ensure()
     {
@@ -142,13 +129,26 @@ internal sealed class LibraryStore
         var groups = (raw.groups ?? new List<string>()).Where(g => !string.IsNullOrWhiteSpace(g)).ToList();
         foreach (var a in apps)
             if (a.group != RootGroup && !groups.Contains(a.group)) groups.Add(a.group);
-        return new LibraryData { version = 1, groups = SortGroups(groups), apps = apps };
+        return new LibraryData { version = 1, groups = CleanGroups(groups), apps = apps };
     }
 
     public bool Persist() => _lib != null && DataPaths.WriteJsonAtomic(LibraryFile, _lib);
     public void Invalidate() { _lib = null; }
     public List<LibraryApp> GetApps() => Ensure().apps.ToList();
-    public List<string> GetGroups() => SortGroups(Ensure().groups);
+    public List<string> GetGroups() => CleanGroups(Ensure().groups);
+
+    public void SetGroupOrder(List<string> ordered)
+    {
+        var lib = Ensure();
+        var cur = CleanGroups(lib.groups);
+        var next = new List<string>();
+        foreach (var g in ordered)
+            if (cur.Contains(g) && !next.Contains(g)) next.Add(g);
+        foreach (var g in cur)
+            if (!next.Contains(g)) next.Add(g);
+        lib.groups = next;
+        Persist();
+    }
 
     public bool HasAppPath(string p) =>
         !string.IsNullOrWhiteSpace(p) && Ensure().apps.Any(a => a.path.Equals(p, StringComparison.OrdinalIgnoreCase));
@@ -264,7 +264,7 @@ internal sealed class LibraryStore
         var lib = Ensure();
         if (lib.groups.Contains(safe)) return (false, null, "同名分类已存在");
         lib.groups.Add(safe);
-        lib.groups = SortGroups(lib.groups);
+        lib.groups = CleanGroups(lib.groups);
         Persist();
         return (true, safe, null);
     }
@@ -306,7 +306,7 @@ internal sealed class LibraryStore
         if (idx < 0) return (false, null, 0, "分类不存在");
         if (lib.groups.Contains(to)) return (false, null, 0, "同名分类已存在");
         lib.groups[idx] = to;
-        lib.groups = SortGroups(lib.groups);
+        lib.groups = CleanGroups(lib.groups);
         int moved = 0;
         foreach (var a in lib.apps) if (a.group == from) { a.group = to; moved++; }
         Persist();
@@ -516,7 +516,7 @@ internal sealed class LibraryStore
             lib.apps.Add(new LibraryApp { path = f.path, origName = orig, name = orig, group = grp, order = lib.apps.Count });
             added++;
         }
-        if (added > 0 || replaced > 0) { lib.groups = SortGroups(lib.groups); Persist(); }
+        if (added > 0 || replaced > 0) { lib.groups = CleanGroups(lib.groups); Persist(); }
         return (added, replaced, migrated);
     }
 
@@ -530,7 +530,7 @@ internal sealed class LibraryStore
 
         var lib = Ensure();
         bool isNew = !lib.groups.Contains(name);
-        if (isNew) { lib.groups.Add(name); lib.groups = SortGroups(lib.groups); }
+        if (isNew) { lib.groups.Add(name); lib.groups = CleanGroups(lib.groups); }
 
         var raw = new List<(string path, string group)>();
         ScanShortcutDir(dir, dir, raw, 0);

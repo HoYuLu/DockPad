@@ -10,6 +10,13 @@ DockPad 是一个 Windows 桌面美化 + 启动器工具：底部常驻一条 Do
 
 ---
 
+## v2.1.0 新特性
+
+- **静态 PNG 图标缓存**：图标独立落盘至 `%APPDATA%\dockpad\icons\*.png`，经 WebView2 虚拟域名 `icons.dockpad` 懒加载，不再序列化数 MB 的 Base64 JSON
+- **面板隐藏即挂起**：关闭面板时立即调用 `TrySuspendAsync()` 释放渲染内存，90 秒后再销毁窗口
+- **原生 Win32 缩略图与防护**：`PrintWindow` 抓取悬停窗口缩略图、全屏游戏防误触、多屏/高 DPI 坐标对齐、导入气泡通知、托盘一键重启
+- **效率交互**：支持拼音首字母 + 原名搜索、网格方向键 `↑↓←→` 选图标、右键「打开所在位置」、拖拽分类标签自定义排序（移除硬编码分类顺序）
+
 ## v2.0.0 核心变化
 
 - **体积缩小 100 倍**：便携包从 112 MB（解压 ~260 MB）缩减到 **~2.4 MB**（复用系统自带 WebView2 Runtime）
@@ -61,7 +68,7 @@ DockPad 是一个 Windows 桌面美化 + 启动器工具：底部常驻一条 Do
 
 ### 直接用便携版（推荐）
 
-到 **[Releases](https://github.com/HoYuLu/DockPad/releases)** 下载 `DockPad-2.0.0-windows-x64.zip`，解压后双击 `DockPad.exe` 即可运行（需系统已安装 Windows 11/10 自带的 WebView2 Runtime 与 [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0)）。
+到 **[Releases](https://github.com/HoYuLu/DockPad/releases)** 下载 `DockPad-2.1.0-windows-x64.zip`，解压后双击 `DockPad.exe` 即可运行（需系统已安装 Windows 11/10 自带的 WebView2 Runtime 与 [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0)）。
 
 ### 从源码构建
 

@@ -83,7 +83,9 @@ internal sealed class WebWindow : Form
         core.Settings.IsZoomControlEnabled = false;
         core.Settings.AreBrowserAcceleratorKeysEnabled = false;
 
+        Directory.CreateDirectory(IconExtractor.IconsDir);
         core.SetVirtualHostNameToFolderMapping("app.dockpad", rendererDir, CoreWebView2HostResourceAccessKind.Allow);
+        core.SetVirtualHostNameToFolderMapping("icons.dockpad", IconExtractor.IconsDir, CoreWebView2HostResourceAccessKind.Allow);
         await core.AddScriptToExecuteOnDocumentCreatedAsync(preloadScript);
 
         core.WebMessageReceived += async (_, args) =>
@@ -154,6 +156,12 @@ internal sealed class WebWindow : Form
     {
         if (IsDisposed || WebView.CoreWebView2 == null) return null;
         return await WebView.CoreWebView2.ExecuteScriptAsync(js);
+    }
+
+    public async Task SuspendAsync()
+    {
+        if (IsDisposed || WebView.CoreWebView2 == null) return;
+        try { await WebView.CoreWebView2.TrySuspendAsync(); } catch { }
     }
 
     public void MoveTop()

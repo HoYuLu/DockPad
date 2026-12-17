@@ -73,6 +73,8 @@
     desktopIcons: (action) => invoke('desktop-icons', action),
     openThisPc: () => send('open-this-pc'),
     saveOrder: (paths) => invoke('save-order', paths),
+    saveGroupOrder: (groups) => invoke('save-group-order', groups),
+    revealPath: (targetPath) => invoke('reveal-path', targetPath),
     windowThumb: (targetPath) => invoke('window-thumb', targetPath),
     pickIcon: (targetPath) => invoke('pick-icon', targetPath),
     resetIcon: (targetPath) => invoke('reset-icon', targetPath),

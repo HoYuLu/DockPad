@@ -31,6 +31,29 @@ internal sealed class AppService
     private List<string>? _dockItems;
     private bool _dockItemsLoaded;
     private List<string>? _dockOrder;
+    private readonly Dictionary<string, (string dataUrl, long ts)> _thumbCache = new(StringComparer.OrdinalIgnoreCase);
+
+    public string WindowThumbFor(string appPath)
+    {
+        var proc = ExeOf(appPath);
+        if (string.IsNullOrEmpty(proc)) return "";
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        lock (_thumbCache)
+        {
+            if (_thumbCache.TryGetValue(proc, out var hit) && now - hit.ts < 1500) return hit.dataUrl;
+        }
+        var url = Win32Native.CaptureWindowThumb(proc, 420, 260);
+        lock (_thumbCache)
+        {
+            if (_thumbCache.Count >= 10)
+            {
+                var oldest = _thumbCache.OrderBy(kv => kv.Value.ts).First().Key;
+                _thumbCache.Remove(oldest);
+            }
+            _thumbCache[proc] = (url, now);
+        }
+        return url;
+    }
 
     private static string DockItemsFile => DataPaths.UserFile("dock-items.json");
     private static string DockOrderFile => DataPaths.UserFile("dock-order.json");

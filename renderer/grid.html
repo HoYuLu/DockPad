@@ -535,6 +535,12 @@
   }
   .app:hover { background: rgba(255, 255, 255, 0.10); }
   .app:active { transform: scale(0.96); }
+  .app.kbd {
+    outline: 2px solid rgba(10, 132, 255, 0.88);
+    outline-offset: 2px;
+    background: var(--field, rgba(0, 0, 0, 0.08));
+  }
+  .tab.tab-dragging { opacity: 0.45; }
 
   .app .ic {
     width: var(--grid-icon, 54px);
@@ -930,6 +936,7 @@
     <button data-act="rename">重命名</button>
     <button data-act="icon">更换图标…</button>
     <button data-act="path">更改路径…</button>
+    <button data-act="reveal">打开所在位置</button>
     <button data-act="dock">固定到 Dock</button>
     <div class="divider"></div>
     <button data-act="reset">恢复默认图标</button>
@@ -1873,6 +1880,8 @@
       await window.dockpad.pickIcon(app.path);
     } else if (act === 'reset') {
       await window.dockpad.resetIcon(app.path);
+    } else if (act === 'reveal') {
+      window.dockpad.revealPath && window.dockpad.revealPath(app.path);
     } else if (act === 'dock') {
       await window.dockpad.addToDock(app.path);
       dockPaths = await window.dockpad.getDockPaths();
@@ -2197,6 +2206,8 @@
     ic.className = 'ic';
     if (app.icon) {
       const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.decoding = 'async';
       img.src = app.icon;
       img.alt = '';
       ic.appendChild(img);
@@ -2270,8 +2281,72 @@
     return el;
   }
 
+  // ---- 轻量中文拼音首字母（基于内置 zh-Hans-CN 排序器，零依赖）----
+  const PY_LETTERS = 'abcdefghjklmnopqrstwxyz';
+  const PY_BOUNDS = '阿八嚓哒妸发旮哈讥咔拉妈拿噢妑七呥扨它穵夕丫帀';
+  const pyCol = new Intl.Collator('zh-Hans-CN');
+  function pinyinInitials(str) {
+    let out = '';
+    for (const ch of String(str || '')) {
+      const code = ch.charCodeAt(0);
+      if (code < 128) {
+        if ((code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)) {
+          out += ch.toLowerCase();
+        }
+        continue;
+      }
+      if (code >= 0x4e00 && code <= 0x9fff) {
+        let hit = '';
+        for (let i = PY_BOUNDS.length - 1; i >= 0; i--) {
+          if (pyCol.compare(ch, PY_BOUNDS[i]) >= 0) {
+            hit = PY_LETTERS[i];
+            break;
+          }
+        }
+        if (hit) out += hit;
+      }
+    }
+    return out;
+  }
+
+  function matchApp(a, q) {
+    if (!a._sk) {
+      const n = String(a.name || '').toLowerCase();
+      const o = String(a.origName || '').toLowerCase();
+      a._sk = n + '\n' + o + '\n' + pinyinInitials(a.name) + '\n' + pinyinInitials(a.origName);
+    }
+    return a._sk.includes(q);
+  }
+
+  let kbdIdx = -1;
+  function clearKbdSel() {
+    kbdIdx = -1;
+    gridEl.querySelectorAll('.app.kbd').forEach((el) => el.classList.remove('kbd'));
+  }
+
+  function setKbdSel(idx) {
+    const items = gridEl.querySelectorAll('.app');
+    if (!items.length) { kbdIdx = -1; return; }
+    kbdIdx = Math.max(0, Math.min(idx, items.length - 1));
+    items.forEach((el, i) => el.classList.toggle('kbd', i === kbdIdx));
+    items[kbdIdx].scrollIntoView({ block: 'nearest' });
+  }
+
+  function gridCols() {
+    const items = gridEl.querySelectorAll('.app');
+    if (items.length < 2) return 1;
+    const top0 = items[0].offsetTop;
+    let c = 1;
+    for (let i = 1; i < items.length; i++) {
+      if (items[i].offsetTop !== top0) break;
+      c++;
+    }
+    return Math.max(1, c);
+  }
+
   function paint(list) {
     gridEl.innerHTML = '';
+    kbdIdx = -1;
     list.forEach((a) => gridEl.appendChild(makeApp(a)));
     emptyEl.style.display = list.length ? 'none' : 'block';
   }
@@ -2284,7 +2359,7 @@
     } else {
       list = list.filter((a) => !lockedGroups.includes(a.group));
     }
-    if (q) list = list.filter((a) => a.name.toLowerCase().includes(q));
+    if (q) list = list.filter((a) => matchApp(a, q));
     paint(applySort(list));
   }
 
@@ -2297,6 +2372,14 @@
   // 后回来的那次会把分类再追加一遍，看起来就是「所有分类复制了一份」。
   // 现在用序号：只有最后一次的结果落地，清空也挪到 await 之后。
   let tabsSeq = 0;
+  let dragTabEl = null;
+
+  function persistGroupOrder() {
+    const order = Array.from(tabsEl.querySelectorAll('.tab[data-group]'))
+      .map((t) => t.dataset.group)
+      .filter(Boolean);
+    if (order.length && window.dockpad.saveGroupOrder) window.dockpad.saveGroupOrder(order);
+  }
 
   async function buildTabs() {
     const seq = ++tabsSeq;
@@ -2327,6 +2410,20 @@
         filter();
       });
       if (value) {
+        b.draggable = true;
+        b.addEventListener('dragstart', (e) => {
+          dragTabEl = b;
+          b.classList.add('tab-dragging');
+          e.dataTransfer.effectAllowed = 'move';
+          try { e.dataTransfer.setData('text/x-dockpad-group', value); } catch (err) { /* ignore */ }
+        });
+        b.addEventListener('dragend', () => {
+          b.classList.remove('tab-dragging');
+          if (dragTabEl) {
+            dragTabEl = null;
+            persistGroupOrder();
+          }
+        });
         b.addEventListener('contextmenu', (e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -2336,6 +2433,14 @@
         b.addEventListener('dragover', (e) => {
           e.preventDefault();
           e.dataTransfer.dropEffect = 'move';
+          if (dragTabEl) {
+            if (dragTabEl === b) return;
+            const rect = b.getBoundingClientRect();
+            const after = e.clientX - rect.left > rect.width / 2;
+            if (after) tabsEl.insertBefore(dragTabEl, b.nextSibling);
+            else tabsEl.insertBefore(dragTabEl, b);
+            return;
+          }
           b.classList.add('drop');
         });
         b.addEventListener('dragleave', () => b.classList.remove('drop'));
@@ -2343,6 +2448,7 @@
           e.preventDefault();
           e.stopPropagation();
           b.classList.remove('drop');
+          if (dragTabEl) return; // 分类标签排序已在 dragover/dragend 处理
           const src = e.dataTransfer.getData('text/plain');
           if (!src) return;
           // 只要是拖到分类标签上，这次拖动就只算「改分类」：
@@ -2583,8 +2689,8 @@
       return; // 交给全局 Escape 处理器按层级收起浮层或面板
     }
     if (e.key === 'Enter') {
-      const first = gridEl.querySelector('.app');
-      if (first) first.click();
+      const picked = gridEl.querySelector('.app.kbd') || gridEl.querySelector('.app');
+      if (picked) picked.click();
     }
   });
 
@@ -2609,6 +2715,35 @@
     closeSortMenu();
   });
   document.addEventListener('keydown', (e) => {
+    if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter'].includes(e.key)) {
+      const ae = document.activeElement;
+      const inOtherInput = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA') && ae !== searchEl;
+      if (inOtherInput || pickEl.classList.contains('on') || dlgEl.classList.contains('on')
+          || menuEl.classList.contains('on') || groupMenuEl.classList.contains('on')) return;
+      // 搜索框有文字时，左右键留给光标编辑；上下键或搜索框为空时直接导航网格
+      if (ae === searchEl && searchEl.value && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return;
+      if (e.key === 'Enter') {
+        if (ae !== searchEl) {
+          const picked = gridEl.querySelector('.app.kbd') || gridEl.querySelector('.app');
+          if (picked) { e.preventDefault(); picked.click(); }
+        }
+        return;
+      }
+      e.preventDefault();
+      const cols = gridCols();
+      if (kbdIdx < 0) {
+        setKbdSel(0);
+      } else if (e.key === 'ArrowRight') {
+        setKbdSel(kbdIdx + 1);
+      } else if (e.key === 'ArrowLeft') {
+        setKbdSel(kbdIdx - 1);
+      } else if (e.key === 'ArrowDown') {
+        setKbdSel(kbdIdx + cols);
+      } else if (e.key === 'ArrowUp') {
+        setKbdSel(kbdIdx - cols);
+      }
+      return;
+    }
     if (e.key !== 'Escape') return;
     if (pickEl.classList.contains('on')) {
       closePick(null);

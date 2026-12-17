@@ -254,6 +254,7 @@
     el.draggable = true;
     if (app.icon) {
       const img = document.createElement('img');
+      img.decoding = 'async';
       img.src = app.icon;
       img.alt = '';
       el.appendChild(img);
