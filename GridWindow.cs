@@ -59,6 +59,7 @@ internal sealed class GridWindow : Window
     private Action? _onModalEscape;
     private Action? _onModalEnter;
     private bool _nativeDialogOpen;
+    private bool _contextMenuOpen;
     private bool _dataDirty = true;
     private bool _hasAppliedSettings;
     private bool _isDarkTheme;
@@ -135,7 +136,7 @@ internal sealed class GridWindow : Window
         return fx;
     }
 
-    public bool HasModalOpen => _modalOpen || _nativeDialogOpen;
+    public bool HasModalOpen => _modalOpen || _nativeDialogOpen || _contextMenuOpen;
     public bool KeepOpenOnBlur { get; set; }
 
     public GridWindow(
@@ -652,11 +653,11 @@ internal sealed class GridWindow : Window
             e.Handled = true;
             PatchSetting(s =>
             {
-                s.themeGradient = "twilight";
+                s.themeGradient = "";
                 s.dockOpacity = 0.84;
                 s.panelOpacity = 0.90;
-                s.dockColor = "#304880";
-                s.panelColor = "#304880";
+                s.dockColor = UiHelpers.TwilightGradientSpec;
+                s.panelColor = UiHelpers.TwilightGradientSpec;
                 s.appNameColor = "#ffffff";
             });
         };
@@ -676,9 +677,9 @@ internal sealed class GridWindow : Window
         (_sGridIcon, _vGridIcon) = AddToneSlider(sp, "面板图标大小", 36, 96, v => $"{v}px", v => PatchSetting(s => s.gridIconSize = v, deferPersist: true));
 
         sp.Children.Add(new Border { Height = 1, Background = UiHelpers.Brush(Colors.Black, 0.08), Margin = new Thickness(0, 4, 0, 6), Tag = "popup-sep" });
-        _cDock = AddToneColor(sp, "Dock 底色", () => _settings.dockColor, (hex, defer) => PatchSetting(s => { s.themeGradient = ""; s.dockColor = hex; }, defer));
+        _cDock = AddToneSurfaceColor(sp, "Dock 底色", () => _settings.dockColor, (spec, defer) => PatchSetting(s => { s.themeGradient = ""; s.dockColor = spec; }, defer));
         _cDockBtn = AddToneColor(sp, "Dock 按钮颜色", () => _settings.dockBtnColor, (hex, defer) => PatchSetting(s => s.dockBtnColor = hex, defer));
-        _cPanel = AddToneColor(sp, "面板底色", () => _settings.panelColor, (hex, defer) => PatchSetting(s => { s.themeGradient = ""; s.panelColor = hex; }, defer));
+        _cPanel = AddToneSurfaceColor(sp, "面板底色", () => _settings.panelColor, (spec, defer) => PatchSetting(s => { s.themeGradient = ""; s.panelColor = spec; }, defer));
         _cName = AddToneColor(sp, "名字颜色", () => _settings.appNameColor, (hex, defer) => PatchSetting(s => s.appNameColor = hex, defer));
 
         var popup = new Border
@@ -750,6 +751,52 @@ internal sealed class GridWindow : Window
                 {
                     sw.Background = UiHelpers.Brush(picked.Value);
                     setter(UiHelpers.ToHex(picked.Value), false);
+                }
+                else
+                {
+                    _settingsStore.PersistNow();
+                }
+            }
+            finally { _nativeDialogOpen = false; }
+        };
+        DockPanel.SetDock(sw, Dock.Right);
+        row.Children.Add(sw);
+        row.Children.Add(new TextBlock { Text = title, FontSize = 12.5, Foreground = UiHelpers.HexBrush("#222226"), VerticalAlignment = VerticalAlignment.Center, Tag = "popup-ink" });
+        host.Children.Add(row);
+        return sw;
+    }
+
+    private Border AddToneSurfaceColor(StackPanel host, string title, Func<string> getter, Action<string, bool> setter)
+    {
+        var row = new DockPanel { Margin = new Thickness(0, 5, 0, 3) };
+        var sw = new Border
+        {
+            Width = 54, Height = 24,
+            CornerRadius = new CornerRadius(6),
+            BorderBrush = UiHelpers.Brush(Colors.Black, 0.22),
+            BorderThickness = new Thickness(1.2),
+            Cursor = System.Windows.Input.Cursors.Hand,
+            ToolTip = "点击可切换纯色或自定义渐变",
+            Tag = "color-swatch",
+        };
+        sw.MouseEnter += (_, _) => sw.BorderBrush = UiHelpers.HexBrush("#0A84FF");
+        sw.MouseLeave += (_, _) => sw.BorderBrush = UiHelpers.Brush(Colors.Black, 0.22);
+        sw.MouseLeftButtonDown += (_, e) =>
+        {
+            e.Handled = true;
+            _nativeDialogOpen = true;
+            try
+            {
+                var cur = getter();
+                var picked = UiHelpers.ShowSurfaceColorPicker(this, cur, live =>
+                {
+                    sw.Background = UiHelpers.MakeSurfaceBrush(live, 1.0, Colors.White);
+                    setter(live, true);
+                });
+                if (picked != null)
+                {
+                    sw.Background = UiHelpers.MakeSurfaceBrush(picked, 1.0, Colors.White);
+                    setter(picked, false);
                 }
                 else
                 {
@@ -1024,20 +1071,19 @@ internal sealed class GridWindow : Window
         _sortMode = string.IsNullOrEmpty(s.sortMode) ? "manual" : s.sortMode;
         SyncSortMarks();
 
-        var bgCol = UiHelpers.ParseHex(s.panelColor, WpfColor.FromRgb(250, 250, 252));
+        var fallbackCol = WpfColor.FromRgb(250, 250, 252);
+        string panelSpec = string.Equals(s.themeGradient, "twilight", StringComparison.OrdinalIgnoreCase) && !UiHelpers.TryParseGradient(s.panelColor, out _, out _)
+            ? UiHelpers.TwilightGradientSpec
+            : s.panelColor;
         var nameCol = UiHelpers.ParseHex(s.appNameColor, WpfColor.FromRgb(28, 28, 30));
         double alpha = Math.Clamp(s.panelOpacity, 0, 1);
-        bool isTwilight = string.Equals(s.themeGradient, "twilight", StringComparison.OrdinalIgnoreCase);
-        // 半透明/实色按底色亮度判断深浅；接近全透明 (<0.30) 时按文字颜色判断（白字配烟熏深色玻璃控件，告别刺眼白贴纸）
-        bool dark = isTwilight ? true : (alpha >= 0.30 ? UiHelpers.Luminance(bgCol) < 0.52 : UiHelpers.Luminance(nameCol) > 0.55);
+        double panelLum = UiHelpers.SurfaceLuminance(panelSpec, fallbackCol);
+        // 半透明/实色按底色平均亮度判断深浅（浅色渐变自动配深色文字，深色渐变自动配浅色文字）；接近全透明 (<0.30) 时按文字颜色判断
+        bool dark = alpha >= 0.30 ? panelLum < 0.52 : UiHelpers.Luminance(nameCol) > 0.55;
         bool themeFlipped = first || dark != _isDarkTheme;
         _isDarkTheme = dark;
 
-        _veil.Background = alpha < 0.04
-            ? UiHelpers.HitTestSafeBrush(bgCol, alpha)
-            : isTwilight
-                ? UiHelpers.MakeTwilightGradientBrush(alpha)
-                : UiHelpers.MakeGlassBrush(bgCol, alpha);
+        _veil.Background = UiHelpers.MakeSurfaceBrush(panelSpec, alpha, fallbackCol);
         _veil.BorderBrush = alpha < 0.05
             ? System.Windows.Media.Brushes.Transparent
             : UiHelpers.MakeSpecularBorder(dark);
@@ -1199,9 +1245,9 @@ internal sealed class GridWindow : Window
             _vDockIcon.Text = $"{_settings.iconSize}px";
             _sGridIcon.Value = _settings.gridIconSize;
             _vGridIcon.Text = $"{_settings.gridIconSize}px";
-            _cDock.Background = UiHelpers.HexBrush(_settings.dockColor);
+            _cDock.Background = UiHelpers.MakeSurfaceBrush(_settings.dockColor, 1.0, WpfColor.FromRgb(28, 28, 30));
             _cDockBtn.Background = UiHelpers.HexBrush(_settings.dockBtnColor);
-            _cPanel.Background = UiHelpers.HexBrush(_settings.panelColor);
+            _cPanel.Background = UiHelpers.MakeSurfaceBrush(_settings.panelColor, 1.0, WpfColor.FromRgb(250, 250, 252));
             _cName.Background = UiHelpers.HexBrush(_settings.appNameColor);
         }
         finally { _syncingTone = false; }
@@ -1570,6 +1616,14 @@ internal sealed class GridWindow : Window
             _apps.InvalidateCache();
             _onAppsMutated();
         }, danger: true);
+        ShowContextMenu(cm);
+    }
+
+    private void ShowContextMenu(ContextMenu cm)
+    {
+        cm.PlacementTarget = this;
+        cm.Opened += (_, _) => _contextMenuOpen = true;
+        cm.Closed += (_, _) => _contextMenuOpen = false;
         cm.IsOpen = true;
     }
 
@@ -1955,7 +2009,7 @@ internal sealed class GridWindow : Window
             bool ok = await AskConfirmAsync($"删除「{app.name}」？", "只从 DockPad 列表里移除，不会动磁盘上的文件。", "删除", isDanger: true);
             if (ok) RemoveAppAndSync(app.path);
         }, danger: true);
-        cm.IsOpen = true;
+        ShowContextMenu(cm);
     }
 
     private void RemoveAppAndSync(string appPath)

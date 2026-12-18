@@ -449,17 +449,15 @@ internal sealed class DockWindow : Window
         _settings = s.Clone();
         Topmost = s.dockOnTop;
 
-        var bgCol = UiHelpers.ParseHex(s.dockColor, WpfColor.FromRgb(28, 28, 30));
+        var fallbackCol = WpfColor.FromRgb(28, 28, 30);
+        string dockSpec = string.Equals(s.themeGradient, "twilight", StringComparison.OrdinalIgnoreCase) && !UiHelpers.TryParseGradient(s.dockColor, out _, out _)
+            ? UiHelpers.TwilightGradientSpec
+            : s.dockColor;
         double alpha = Math.Clamp(s.dockOpacity, 0, 1);
-        bool isTwilight = string.Equals(s.themeGradient, "twilight", StringComparison.OrdinalIgnoreCase);
-        double bgLum = isTwilight ? 0.25 : UiHelpers.Luminance(bgCol);
-        _dockIsLight = !isTwilight && alpha >= 0.30 && bgLum > 0.55;
+        double bgLum = UiHelpers.SurfaceLuminance(dockSpec, fallbackCol);
+        _dockIsLight = alpha >= 0.30 && bgLum > 0.55;
 
-        _bar.Background = alpha < 0.04
-            ? UiHelpers.HitTestSafeBrush(bgCol, alpha)
-            : isTwilight
-                ? UiHelpers.MakeTwilightGradientBrush(alpha)
-                : UiHelpers.MakeGlassBrush(bgCol, alpha);
+        _bar.Background = UiHelpers.MakeSurfaceBrush(dockSpec, alpha, fallbackCol);
         RestoreBarBorder();
         _bar.Effect = alpha < 0.05 ? null : (_bar.Effect ?? new DropShadowEffect { Color = Colors.Black, BlurRadius = 26, ShadowDepth = 7, Opacity = 0.30 });
 
@@ -685,6 +683,7 @@ internal sealed class DockWindow : Window
                 }
                 UiHelpers.AddModernSeparator(cm);
                 UiHelpers.AddModernMenuItem(cm, $"从 Dock 移除「{app.name}」", () => RemoveFromDockRequested?.Invoke(app.path), danger: true);
+                cm.PlacementTarget = this;
                 cm.IsOpen = true;
             };
 

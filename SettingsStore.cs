@@ -58,6 +58,7 @@ internal sealed class SettingsModel
     public bool hoverPreview { get; set; } = true;
     public bool dockOnTop { get; set; } = false;
     public bool autoHide { get; set; } = false;
+    public bool hideDock { get; set; } = false;
     public int autoHideDelay { get; set; } = 700;
     public double panelOpacity { get; set; } = 0.92;
     public bool closeOnBlur { get; set; } = true;
@@ -142,14 +143,25 @@ internal sealed class SettingsStore
         if (TryBool(obj, "hoverPreview", out var b1)) s.hoverPreview = b1;
         if (TryBool(obj, "dockOnTop", out var b2)) s.dockOnTop = b2;
         if (TryBool(obj, "autoHide", out var b3)) s.autoHide = b3;
+        if (TryBool(obj, "hideDock", out var b6)) s.hideDock = b6;
         if (TryBool(obj, "closeOnBlur", out var b4)) s.closeOnBlur = b4;
         if (TryBool(obj, "lowGpu", out var b5)) s.lowGpu = b5;
-        if (TryColor(obj, "dockColor", out var c1)) s.dockColor = c1;
+        if (TrySurfaceColor(obj, "dockColor", out var c1)) s.dockColor = c1;
         if (TryColor(obj, "dockBtnColor", out var c2)) s.dockBtnColor = c2;
-        if (TryColor(obj, "panelColor", out var c3)) s.panelColor = c3;
+        if (TrySurfaceColor(obj, "panelColor", out var c3)) s.panelColor = c3;
         if (TryColor(obj, "appNameColor", out var c4)) s.appNameColor = c4;
         if (TryStr(obj, "sortMode", out var sm) && SortModes.Contains(sm)) s.sortMode = sm;
-        if (TryStr(obj, "themeGradient", out var tg)) s.themeGradient = tg == "twilight" ? "twilight" : "";
+        if (TryStr(obj, "themeGradient", out var tg))
+        {
+            s.themeGradient = tg == "twilight" ? "twilight" : "";
+            // 兼容旧版 themeGradient="twilight" 配置，平滑映射到独立渐变色字段
+            if (s.themeGradient == "twilight")
+            {
+                if (!UiHelpers.TryParseGradient(s.dockColor, out _, out _)) s.dockColor = UiHelpers.TwilightGradientSpec;
+                if (!UiHelpers.TryParseGradient(s.panelColor, out _, out _)) s.panelColor = UiHelpers.TwilightGradientSpec;
+                s.themeGradient = "";
+            }
+        }
         if (TryHotkey(obj, "hotkeyPanel", out var h1)) s.hotkeyPanel = h1;
         if (TryHotkey(obj, "hotkeySettings", out var h2)) s.hotkeySettings = h2;
         if (TryHotkey(obj, "hotkeyScan", out var h3)) s.hotkeyScan = h3;
@@ -188,6 +200,22 @@ internal sealed class SettingsStore
     private static bool TryColor(JsonObject o, string k, out string v)
     {
         if (TryStr(o, k, out v) && ColorRe.IsMatch(v)) { v = v.ToLowerInvariant(); return true; }
+        v = "";
+        return false;
+    }
+
+    private static bool TrySurfaceColor(JsonObject o, string k, out string v)
+    {
+        if (TryStr(o, k, out var s))
+        {
+            var trimmed = s.Trim();
+            if (ColorRe.IsMatch(trimmed)) { v = trimmed.ToLowerInvariant(); return true; }
+            if (UiHelpers.TryParseGradient(trimmed, out var ang, out var stops))
+            {
+                v = UiHelpers.FormatGradient(ang, stops);
+                return true;
+            }
+        }
         v = "";
         return false;
     }

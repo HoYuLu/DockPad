@@ -19,10 +19,12 @@ internal static class Program
             try
             {
                 Win32Native.AllowSetForegroundWindow(-1);
+                long clickMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                try { clickMs = new DateTimeOffset(Process.GetCurrentProcess().StartTime.ToUniversalTime()).ToUnixTimeMilliseconds(); } catch { }
                 using var client = new NamedPipeClientStream(".", "DockPadWakePipe", PipeDirection.Out);
                 client.Connect(800);
                 using var sw = new StreamWriter(client, Encoding.UTF8);
-                sw.Write("open");
+                sw.Write($"toggle:{clickMs}");
                 sw.Flush();
             }
             catch { }

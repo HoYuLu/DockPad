@@ -394,21 +394,98 @@ internal static class UiHelpers
         };
     }
 
-    // ---- 玻璃渐变与顶部高光描边（纯 WPF 抗锯齿圆角，规避 DWM Acrylic 拖动掉帧与方角毛边）----
-    public static LinearGradientBrush MakeTwilightGradientBrush(double alpha)
+    // ---- 玻璃渐变与自定义多色渐变（纯 WPF 抗锯齿圆角，规避 DWM Acrylic 拖动掉帧与方角毛边）----
+    public const string TwilightGradientSpec = "grad:45:#16223e:#304880:#765c9a:#d4947e";
+
+    private static readonly System.Text.RegularExpressions.Regex Hex6Re =
+        new("^#[0-9a-f]{6}$", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    public static bool TryParseGradient(string? spec, out double angle, out List<WpfColor> stops)
+    {
+        angle = 45;
+        stops = new List<WpfColor>();
+        if (string.IsNullOrWhiteSpace(spec)) return false;
+        var s = spec.Trim();
+        if (!s.StartsWith("grad:", StringComparison.OrdinalIgnoreCase)) return false;
+        var parts = s.Split(':', StringSplitOptions.RemoveEmptyEntries);
+        // grad:<angle>:<#c1>:<#c2>[:<#c3>[:<#c4>]]
+        if (parts.Length < 4 || parts.Length > 6) return false;
+        if (!double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var deg) || !double.IsFinite(deg))
+            return false;
+        angle = ((deg % 360) + 360) % 360;
+        for (int i = 2; i < parts.Length; i++)
+        {
+            if (!Hex6Re.IsMatch(parts[i])) return false;
+            stops.Add(ParseHex(parts[i], Colors.Black));
+        }
+        return stops.Count >= 2;
+    }
+
+    public static string FormatGradient(double angle, IReadOnlyList<WpfColor> stops)
+    {
+        int deg = (int)Math.Round(((angle % 360) + 360) % 360) % 360;
+        var hexes = stops.Take(4).Select(ToHex);
+        return $"grad:{deg}:{string.Join(":", hexes)}";
+    }
+
+    public static bool IsValidSurfaceColor(string? spec)
+    {
+        if (string.IsNullOrWhiteSpace(spec)) return false;
+        var s = spec.Trim();
+        return Hex6Re.IsMatch(s) || TryParseGradient(s, out _, out _);
+    }
+
+    public static WpfColor PrimaryColorOf(string? spec, WpfColor fallback)
+    {
+        if (TryParseGradient(spec, out _, out var stops) && stops.Count > 0) return stops[0];
+        return ParseHex(spec, fallback);
+    }
+
+    public static double SurfaceLuminance(string? spec, WpfColor fallback)
+    {
+        if (TryParseGradient(spec, out _, out var stops) && stops.Count > 0)
+            return stops.Average(Luminance);
+        return Luminance(ParseHex(spec, fallback));
+    }
+
+    public static LinearGradientBrush MakeGradientBrush(double angle, IReadOnlyList<WpfColor> stops, double alpha)
     {
         byte a = (byte)Math.Clamp(Math.Round(alpha * 255), 1, 255);
+        double rad = angle * Math.PI / 180.0;
+        double dx = Math.Cos(rad);
+        double dy = Math.Sin(rad);
+        double norm = Math.Max(Math.Abs(dx), Math.Abs(dy));
+        if (norm > 1e-6) { dx /= norm; dy /= norm; }
         var g = new LinearGradientBrush
         {
-            StartPoint = new System.Windows.Point(0, 0),
-            EndPoint = new System.Windows.Point(1, 1),
+            StartPoint = new System.Windows.Point(0.5 - dx * 0.5, 0.5 - dy * 0.5),
+            EndPoint = new System.Windows.Point(0.5 + dx * 0.5, 0.5 + dy * 0.5),
         };
-        g.GradientStops.Add(new GradientStop(WpfColor.FromArgb(a, 22, 34, 62), 0.0));
-        g.GradientStops.Add(new GradientStop(WpfColor.FromArgb(a, 48, 72, 128), 0.38));
-        g.GradientStops.Add(new GradientStop(WpfColor.FromArgb(a, 118, 92, 154), 0.72));
-        g.GradientStops.Add(new GradientStop(WpfColor.FromArgb(a, 212, 148, 126), 1.0));
+        int n = stops.Count;
+        for (int i = 0; i < n; i++)
+        {
+            double offset = n == 1 ? 0.0 : (double)i / (n - 1);
+            var c = stops[i];
+            g.GradientStops.Add(new GradientStop(WpfColor.FromArgb(a, c.R, c.G, c.B), offset));
+        }
         g.Freeze();
         return g;
+    }
+
+    public static WpfBrush MakeSurfaceBrush(string? spec, double alpha, WpfColor fallback)
+    {
+        double a = Math.Clamp(alpha, 0, 1);
+        if (a < 0.04)
+            return HitTestSafeBrush(PrimaryColorOf(spec, fallback), a);
+        if (TryParseGradient(spec, out var angle, out var stops))
+            return MakeGradientBrush(angle, stops, a);
+        return MakeGlassBrush(ParseHex(spec, fallback), a);
+    }
+
+    public static LinearGradientBrush MakeTwilightGradientBrush(double alpha)
+    {
+        TryParseGradient(TwilightGradientSpec, out var angle, out var stops);
+        return MakeGradientBrush(angle, stops, alpha);
     }
 
     public static LinearGradientBrush MakeGlassBrush(WpfColor baseCol, double alpha)
@@ -445,6 +522,7 @@ internal static class UiHelpers
     // ---- 现代圆角阴影右键菜单（支持深浅色自适应 + 双栏对齐）----
     private static Style? _modernMenuLightStyle, _modernMenuDarkStyle;
     private static Style? _modernItemLightStyle, _modernItemDarkStyle;
+    private static Style? _modernSubLightStyle, _modernSubDarkStyle;
     private static Style? _modernDangerLightStyle, _modernDangerDarkStyle;
     private static Style? _modernSepLightStyle, _modernSepDarkStyle;
 
@@ -456,6 +534,8 @@ internal static class UiHelpers
 
         _modernItemLightStyle = MakeMenuItemStyle("#1C1C1E", "#12000000");
         _modernItemDarkStyle = MakeMenuItemStyle("#F2FFFFFF", "#1EFFFFFF");
+        _modernSubLightStyle = MakeSubMenuStyle("#1C1C1E", "#12000000", "#66000000", "#F7FFFFFF", "#1C000000", 0.16);
+        _modernSubDarkStyle = MakeSubMenuStyle("#F2FFFFFF", "#1EFFFFFF", "#8CFFFFFF", "#F222232A", "#26FFFFFF", 0.36);
         _modernDangerLightStyle = MakeMenuItemStyle("#D93025", "#18D93025");
         _modernDangerDarkStyle = MakeMenuItemStyle("#FF6961", "#24FF453A");
 
@@ -517,6 +597,61 @@ internal static class UiHelpers
   </Setter>
 </Style>");
 
+    private static Style MakeSubMenuStyle(string fg, string hoverBg, string arrowFg, string popupBg, string popupBorder, double shadowOp) => (Style)XamlReader.Parse($@"
+<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
+       xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'
+       TargetType='MenuItem'>
+  <Setter Property='OverridesDefaultStyle' Value='True'/>
+  <Setter Property='FontFamily' Value='Segoe UI, Microsoft YaHei UI'/>
+  <Setter Property='FontSize' Value='13'/>
+  <Setter Property='Foreground' Value='{fg}'/>
+  <Setter Property='Cursor' Value='Hand'/>
+  <Setter Property='Template'>
+    <Setter.Value>
+      <ControlTemplate TargetType='MenuItem'>
+        <Grid>
+          <Border x:Name='Bd' CornerRadius='7' Padding='11,7' Background='Transparent'>
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width='*'/>
+                <ColumnDefinition Width='Auto'/>
+              </Grid.ColumnDefinitions>
+              <ContentPresenter ContentSource='Header' VerticalAlignment='Center'/>
+              <Path Grid.Column='1' Data='M0,0 L4.5,4 L0,8' Stroke='{arrowFg}' StrokeThickness='1.5'
+                    StrokeStartLineCap='Round' StrokeEndLineCap='Round' StrokeLineJoin='Round'
+                    VerticalAlignment='Center' Margin='14,0,2,0' IsHitTestVisible='False'/>
+            </Grid>
+          </Border>
+          <Popup x:Name='PART_Popup' AllowsTransparency='True' Focusable='False'
+                 IsOpen='{{Binding IsSubmenuOpen, RelativeSource={{RelativeSource TemplatedParent}}}}'
+                 Placement='Custom' PopupAnimation='Fade'>
+            <Grid>
+              <Border x:Name='BridgeL' Width='14' HorizontalAlignment='Left' Margin='0,10,0,10' Background='#01000000'/>
+              <Border x:Name='BridgeR' Width='14' HorizontalAlignment='Right' Margin='0,10,0,10' Background='#01000000'/>
+              <Border x:Name='SubBd' Margin='10' Padding='5' CornerRadius='12' Background='{popupBg}' BorderBrush='{popupBorder}' BorderThickness='1' MinWidth='152'>
+                <Border.Effect>
+                  <DropShadowEffect Color='Black' BlurRadius='22' ShadowDepth='6' Opacity='{shadowOp:F2}'/>
+                </Border.Effect>
+                <ScrollViewer CanContentScroll='True' VerticalScrollBarVisibility='Auto' MaxHeight='380'>
+                  <StackPanel IsItemsHost='True' KeyboardNavigation.DirectionalNavigation='Cycle'/>
+                </ScrollViewer>
+              </Border>
+            </Grid>
+          </Popup>
+        </Grid>
+        <ControlTemplate.Triggers>
+          <Trigger Property='IsHighlighted' Value='True'>
+            <Setter TargetName='Bd' Property='Background' Value='{hoverBg}'/>
+          </Trigger>
+          <Trigger Property='IsSubmenuOpen' Value='True'>
+            <Setter TargetName='Bd' Property='Background' Value='{hoverBg}'/>
+          </Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate>
+    </Setter.Value>
+  </Setter>
+</Style>");
+
     public static ContextMenu CreateModernMenu(bool dark = false)
     {
         EnsureMenuStyles();
@@ -547,12 +682,29 @@ internal static class UiHelpers
         var sub = new MenuItem
         {
             Header = header,
-            FontFamily = UiFont,
-            FontSize = 13,
-            Foreground = dark ? HexBrush("#F2FFFFFF") : HexBrush("#1C1C1E"),
-            Padding = new Thickness(6, 5, 6, 5),
-            Cursor = System.Windows.Input.Cursors.Hand,
+            Style = dark ? _modernSubDarkStyle : _modernSubLightStyle,
+            StaysOpenOnClick = true,
             Tag = dark,
+        };
+        sub.Loaded += (_, _) =>
+        {
+            if (sub.Template?.FindName("PART_Popup", sub) is not System.Windows.Controls.Primitives.Popup popup) return;
+            if (popup.CustomPopupPlacementCallback != null) return;
+            popup.CustomPopupPlacementCallback = (popupSize, targetSize, _) =>
+            {
+                double dpi = VisualTreeHelper.GetDpi(sub).DpiScaleX;
+                if (dpi <= 0) dpi = 1.0;
+                // Subcard sits 10dip inside popup; main card extends 6dip outside MenuItem.
+                // Overlap 2dip into main card border so BridgeL/BridgeR (14dip) overlaps MenuItem by 6dip -> zero dead gap even when MenuShowDelay=0.
+                double dxRight = targetSize.Width - 6 * dpi;
+                double dxLeft = -popupSize.Width + 6 * dpi;
+                double dy = -16 * dpi;
+                return new[]
+                {
+                    new System.Windows.Controls.Primitives.CustomPopupPlacement(new System.Windows.Point(dxRight, dy), System.Windows.Controls.Primitives.PopupPrimaryAxis.Horizontal),
+                    new System.Windows.Controls.Primitives.CustomPopupPlacement(new System.Windows.Point(dxLeft, dy), System.Windows.Controls.Primitives.PopupPrimaryAxis.Horizontal),
+                };
+            };
         };
         cm.Items.Add(sub);
         return sub;
@@ -727,6 +879,13 @@ internal static class UiHelpers
         var dlg = new ColorPickerWindow(owner, current, onLive);
         dlg.ShowDialog();
         return dlg.Confirmed ? dlg.SelectedColor : null;
+    }
+
+    public static string? ShowSurfaceColorPicker(Window owner, string currentSpec, Action<string>? onLive = null)
+    {
+        var dlg = new ColorPickerWindow(owner, currentSpec, onLive);
+        dlg.ShowDialog();
+        return dlg.Confirmed ? dlg.SelectedSpec : null;
     }
 
     // ---- 现代自绘 WPF 浮窗菜单（支持深浅色主题 + 精准图标列对齐）----

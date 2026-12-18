@@ -35,7 +35,10 @@ internal sealed class SettingsWindow : Window
     private Slider _sDockOpacity = null!, _sIconSize = null!, _sGridIcon = null!, _sPanelOpacity = null!, _sSnapEdge = null!, _sAutoHideDelay = null!;
     private TextBlock _vDockOpacity = null!, _vIconSize = null!, _vGridIcon = null!, _vPanelOpacity = null!, _vSnapEdge = null!, _vAutoHideDelay = null!;
     private Border _cPanel = null!, _cName = null!, _cDock = null!, _cDockBtn = null!;
-    private Border _swPreview = null!, _swOnTop = null!, _swAutoHide = null!, _swCloseBlur = null!, _swAutoStart = null!;
+    private Border _swPreview = null!, _swOnTop = null!, _swAutoHide = null!, _swHideDock = null!, _swCloseBlur = null!, _swAutoStart = null!;
+    private WpfButton _pinTaskbarBtn = null!;
+    private TextBlock _pinTaskbarHint = null!;
+    private Window? _pinGuideWin;
     private readonly Dictionary<string, WpfButton> _hkBtns = new();
     private TextBlock _libInfoText = null!, _libPathText = null!;
     private WpfButton _cleanMissingBtn = null!;
@@ -135,7 +138,7 @@ internal sealed class SettingsWindow : Window
             ("暗夜磨砂", 0.72, 0.86, "#18181e", "#1a1a22", "#f5f5f7", "", UiHelpers.HexBrush("#2C2C34")),
             ("浅色玻璃", 0.78, 0.90, "#f5f5f8", "#f7f7fb", "#1c1c1e", "", UiHelpers.HexBrush("#E5E5EC")),
             ("深蓝星夜", 0.74, 0.88, "#121c2e", "#141e30", "#eef4ff", "", UiHelpers.HexBrush("#1E3A5F")),
-            ("暮光渐变", 0.84, 0.90, "#304880", "#304880", "#ffffff", "twilight", UiHelpers.MakeTwilightGradientBrush(1.0)),
+            ("暮光渐变", 0.84, 0.90, UiHelpers.TwilightGradientSpec, UiHelpers.TwilightGradientSpec, "#ffffff", "", UiHelpers.MakeTwilightGradientBrush(1.0)),
         };
         foreach (var pr in presets)
         {
@@ -183,9 +186,9 @@ internal sealed class SettingsWindow : Window
         (_sIconSize, _vIconSize) = AddSliderRow(body, "Dock 图标大小", 36, 64, v => $"{v}px", v => Patch(s => s.iconSize = v, deferPersist: true));
         (_sGridIcon, _vGridIcon) = AddSliderRow(body, "面板图标大小", 36, 96, v => $"{v}px", v => Patch(s => s.gridIconSize = v, deferPersist: true));
         (_sPanelOpacity, _vPanelOpacity) = AddSliderRow(body, "应用面板透明度", 0, 100, v => $"{v}%", v => Patch(s => s.panelOpacity = v / 100.0, deferPersist: true));
-        _cDock = AddColorRow(body, "Dock 底色", "与 Dock 透明度叠加", () => _store.Get().dockColor, (h, d) => Patch(s => { s.themeGradient = ""; s.dockColor = h; }, d));
+        _cDock = AddSurfaceColorRow(body, "Dock 底色", "支持纯色与自定义多色渐变，与 Dock 透明度叠加", () => _store.Get().dockColor, (spec, d) => Patch(s => { s.themeGradient = ""; s.dockColor = spec; }, d));
         _cDockBtn = AddColorRow(body, "Dock 按钮颜色", "右侧快捷按钮底色", () => _store.Get().dockBtnColor, (h, d) => Patch(s => s.dockBtnColor = h, d));
-        _cPanel = AddColorRow(body, "应用面板底色", "深色会自动切换浅色控件文字", () => _store.Get().panelColor, (h, d) => Patch(s => { s.themeGradient = ""; s.panelColor = h; }, d));
+        _cPanel = AddSurfaceColorRow(body, "应用面板底色", "支持纯色与自定义渐变，自动适配深浅色文字", () => _store.Get().panelColor, (spec, d) => Patch(s => { s.themeGradient = ""; s.panelColor = spec; }, d));
         _cName = AddColorRow(body, "快捷方式名字颜色", "图标下方那行文字", () => _store.Get().appNameColor, (h, d) => Patch(s => s.appNameColor = h, d));
 
         AddSection(body, "行为");
@@ -194,6 +197,11 @@ internal sealed class SettingsWindow : Window
         _swOnTop = AddSwitchRow(body, "Dock 始终置顶", "关闭时让位给浏览器和游戏", on => Patch(s => s.dockOnTop = on));
         _swAutoHide = AddSwitchRow(body, "自动隐藏 Dock", "鼠标移开后收起，移到屏幕边缘再滑出", on => Patch(s => s.autoHide = on));
         (_sAutoHideDelay, _vAutoHideDelay) = AddSliderRow(body, "自动隐藏延迟", 200, 3000, v => $"{v}ms", v => Patch(s => s.autoHideDelay = v, deferPersist: true), "鼠标离开 Dock 后等待多久再收起");
+        _swHideDock = AddSwitchRow(body, "隐藏浮动 Dock 栏", "纯任务栏启动器模式：仅通过任务栏固定图标、托盘或快捷键开关面板", on =>
+        {
+            Patch(s => s.hideDock = on);
+            ShowToast(on ? "已隐藏浮动 Dock，可通过任务栏图标/托盘/快捷键打开面板" : "已恢复显示浮动 Dock");
+        });
         _swCloseBlur = AddSwitchRow(body, "点外部关闭面板", "关闭后只能用 Esc 或 Dock 按钮收起", on => Patch(s => s.closeOnBlur = on));
 
         AddSection(body, "快捷键");
@@ -247,6 +255,39 @@ internal sealed class SettingsWindow : Window
             if (!ok) { SetSwitch(_swAutoStart, !on); ShowToast("写入注册表失败"); }
             else ShowToast(on ? "已开启开机自启" : "已关闭开机自启");
         });
+
+        // 固定到 Windows 任务栏居中图标区（支持 Win10 一键固定 + Win11 任务栏图标现身引导）
+        _pinTaskbarBtn = new WpfButton
+        {
+            Content = "固定到任务栏",
+            MinWidth = 104,
+            FontSize = 12,
+            Padding = new Thickness(12, 6, 12, 6),
+            Style = _btnDarkPrimary,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _pinTaskbarBtn.Click += (_, _) => HandlePinToTaskbarClick();
+        _pinTaskbarHint = new TextBlock
+        {
+            Text = "把 DockPad 固定到任务栏中间，单击即可开关面板",
+            FontSize = 11,
+            Foreground = UiHelpers.Brush(Colors.White, 0.44),
+            Margin = new Thickness(0, 2, 0, 0),
+            TextWrapping = TextWrapping.Wrap,
+        };
+        var pinRow = new DockPanel();
+        DockPanel.SetDock(_pinTaskbarBtn, Dock.Right);
+        pinRow.Children.Add(_pinTaskbarBtn);
+        pinRow.Children.Add(new StackPanel
+        {
+            Margin = new Thickness(0, 0, 12, 0),
+            Children =
+            {
+                new TextBlock { Text = "固定到任务栏", FontSize = 13, Foreground = UiHelpers.Brush(Colors.White, 0.92) },
+                _pinTaskbarHint,
+            },
+        });
+        body.Children.Add(MakeRowCard(pinRow));
         var sysRow = new Grid { Margin = new Thickness(0, 2, 0, 6) };
         sysRow.ColumnDefinitions.Add(new ColumnDefinition());
         sysRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
@@ -312,6 +353,8 @@ internal sealed class SettingsWindow : Window
         PreviewKeyDown += OnKeyDownHandler;
         Closed += (_, _) =>
         {
+            try { _pinGuideWin?.Close(); } catch { }
+            _pinGuideWin = null;
             _store.PersistNow();
             if (_recordingKey != null)
             {
@@ -323,6 +366,7 @@ internal sealed class SettingsWindow : Window
         // 不再在失焦时自动关闭，方便边改设置边点 Dock/面板观察实时效果（Esc 或点 ✕ 关闭）
         FillFromSettings(_store.Get());
         SetSwitch(_swAutoStart, Win32Native.IsAutoStartEnabled(System.Windows.Forms.Application.ExecutablePath));
+        RefreshTaskbarPinState();
         RefreshLibInfo();
     }
 
@@ -403,6 +447,54 @@ internal sealed class SettingsWindow : Window
             {
                 sw.Background = UiHelpers.Brush(picked.Value);
                 setter(UiHelpers.ToHex(picked.Value), false);
+            }
+            else
+            {
+                _store.PersistNow();
+            }
+        };
+        var dp = new DockPanel();
+        DockPanel.SetDock(sw, Dock.Right);
+        dp.Children.Add(sw);
+        dp.Children.Add(new StackPanel
+        {
+            Children =
+            {
+                new TextBlock { Text = label, FontSize = 13, Foreground = UiHelpers.Brush(Colors.White, 0.92) },
+                new TextBlock { Text = hint, FontSize = 11, Foreground = UiHelpers.Brush(Colors.White, 0.44), Margin = new Thickness(0, 2, 0, 0) },
+            },
+        });
+        host.Children.Add(MakeRowCard(dp));
+        return sw;
+    }
+
+    private Border AddSurfaceColorRow(StackPanel host, string label, string hint, Func<string> getter, Action<string, bool> setter)
+    {
+        var sw = new Border
+        {
+            Width = 56, Height = 26,
+            CornerRadius = new CornerRadius(7),
+            BorderBrush = UiHelpers.Brush(Colors.White, 0.25),
+            BorderThickness = new Thickness(1.2),
+            Cursor = System.Windows.Input.Cursors.Hand,
+            VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = "点击可切换纯色或自定义渐变",
+        };
+        sw.MouseEnter += (_, _) => sw.BorderBrush = UiHelpers.HexBrush("#0A84FF");
+        sw.MouseLeave += (_, _) => sw.BorderBrush = UiHelpers.Brush(Colors.White, 0.25);
+        sw.MouseLeftButtonDown += (_, e) =>
+        {
+            e.Handled = true;
+            var cur = getter();
+            var picked = UiHelpers.ShowSurfaceColorPicker(this, cur, live =>
+            {
+                sw.Background = UiHelpers.MakeSurfaceBrush(live, 1.0, Colors.White);
+                setter(live, true);
+            });
+            if (picked != null)
+            {
+                sw.Background = UiHelpers.MakeSurfaceBrush(picked, 1.0, Colors.White);
+                setter(picked, false);
             }
             else
             {
@@ -639,17 +731,148 @@ internal sealed class SettingsWindow : Window
             _vSnapEdge.Text = s.snapEdge == 0 ? "已关闭" : $"{s.snapEdge}px";
             _sAutoHideDelay.Value = s.autoHideDelay;
             _vAutoHideDelay.Text = $"{s.autoHideDelay}ms";
-            _cDock.Background = UiHelpers.HexBrush(s.dockColor);
+            _cDock.Background = UiHelpers.MakeSurfaceBrush(s.dockColor, 1.0, WpfColor.FromRgb(28, 28, 30));
             _cDockBtn.Background = UiHelpers.HexBrush(s.dockBtnColor);
-            _cPanel.Background = UiHelpers.HexBrush(s.panelColor);
+            _cPanel.Background = UiHelpers.MakeSurfaceBrush(s.panelColor, 1.0, WpfColor.FromRgb(250, 250, 252));
             _cName.Background = UiHelpers.HexBrush(s.appNameColor);
             SetSwitch(_swPreview, s.hoverPreview);
             SetSwitch(_swOnTop, s.dockOnTop);
             SetSwitch(_swAutoHide, s.autoHide);
+            SetSwitch(_swHideDock, s.hideDock);
             SetSwitch(_swCloseBlur, s.closeOnBlur);
         }
         finally { _syncing = false; }
         RefreshHotkeys();
+    }
+
+    private void RefreshTaskbarPinState()
+    {
+        bool pinned = Win32Native.IsPinnedToTaskbar(System.Windows.Forms.Application.ExecutablePath);
+        _pinTaskbarBtn.Content = pinned ? "已固定 ✓" : "固定到任务栏";
+        _pinTaskbarBtn.Style = pinned ? _btnDarkSecondary : _btnDarkPrimary;
+        _pinTaskbarHint.Text = pinned
+            ? "已固定到任务栏中间，单击图标即可打开或收起面板"
+            : "把 DockPad 固定到任务栏中间，单击图标即可开关面板";
+    }
+
+    private void HandlePinToTaskbarClick()
+    {
+        var exe = System.Windows.Forms.Application.ExecutablePath;
+        if (Win32Native.IsPinnedToTaskbar(exe))
+        {
+            RefreshTaskbarPinState();
+            ShowToast("已在任务栏中固定；如需取消请直接右键任务栏图标");
+            return;
+        }
+        if (Win32Native.TryPinToTaskbarDirect(exe))
+        {
+            RefreshTaskbarPinState();
+            ShowToast("已固定到任务栏");
+            return;
+        }
+        ShowTaskbarPinGuide(exe);
+    }
+
+    // Windows 11 禁止程序静默写入任务栏：临时显示带图标的标准任务栏窗口，让用户直接右键任务栏图标固定
+    private void ShowTaskbarPinGuide(string exePath)
+    {
+        if (_pinGuideWin != null)
+        {
+            try { _pinGuideWin.Activate(); } catch { }
+            return;
+        }
+
+        Window? guide = null;
+        var poll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
+
+        var btnFolder = MakeActionBtn("打开程序文件夹", false);
+        btnFolder.Margin = new Thickness(0, 0, 8, 0);
+        btnFolder.Click += (_, _) => Win32Native.RevealInExplorer(exePath);
+
+        var btnDone = MakeActionBtn("我已固定 / 关闭", true);
+        btnDone.Click += (_, _) => guide?.Close();
+
+        var btnRow = new StackPanel
+        {
+            Orientation = WpfOrientation.Horizontal,
+            HorizontalAlignment = WpfHorizontalAlignment.Right,
+            Margin = new Thickness(0, 14, 0, 0),
+            Children = { btnFolder, btnDone },
+        };
+
+        var card = new Border
+        {
+            Width = 368,
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(18, 16, 18, 16),
+            Margin = new Thickness(12),
+            Background = UiHelpers.MakeGlassBrush(WpfColor.FromRgb(28, 29, 36), 0.98),
+            BorderBrush = UiHelpers.MakeSpecularBorder(dark: true, strength: 0.9),
+            BorderThickness = new Thickness(1),
+            Effect = new DropShadowEffect { Color = Colors.Black, BlurRadius = 24, ShadowDepth = 8, Opacity = 0.5 },
+            Child = new StackPanel
+            {
+                Children =
+                {
+                    new TextBlock { Text = "固定 DockPad 到任务栏中间", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = System.Windows.Media.Brushes.White },
+                    new TextBlock
+                    {
+                        Text = "DockPad 图标已临时显示在下方任务栏中间：\n1. 右键任务栏上的 DockPad 图标\n2. 选择「固定到任务栏」即可\n\n固定完成后本提示会自动关闭（此后单击任务栏图标即可开关应用面板）。",
+                        FontSize = 12,
+                        LineHeight = 20,
+                        Foreground = UiHelpers.Brush(Colors.White, 0.76),
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 8, 0, 0),
+                    },
+                    btnRow,
+                },
+            },
+        };
+
+        guide = new Window
+        {
+            Title = "DockPad",
+            WindowStyle = WindowStyle.None,
+            AllowsTransparency = true,
+            Background = System.Windows.Media.Brushes.Transparent,
+            ShowInTaskbar = true,
+            Topmost = true,
+            ResizeMode = ResizeMode.NoResize,
+            SizeToContent = SizeToContent.WidthAndHeight,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Owner = this,
+            FontFamily = UiHelpers.UiFont,
+            Content = card,
+        };
+        try
+        {
+            var icoPath = Path.Combine(AppContext.BaseDirectory, "icon.ico");
+            if (File.Exists(icoPath))
+                guide.Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(icoPath, UriKind.Absolute));
+        }
+        catch { }
+
+        card.MouseLeftButtonDown += (_, e) => { if (e.ButtonState == MouseButtonState.Pressed) try { guide.DragMove(); } catch { } };
+        guide.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { e.Handled = true; guide.Close(); } };
+        poll.Tick += (_, _) =>
+        {
+            if (Win32Native.IsPinnedToTaskbar(exePath))
+            {
+                poll.Stop();
+                guide.Close();
+                RefreshTaskbarPinState();
+                ShowToast("已固定到任务栏！");
+            }
+        };
+        guide.Closed += (_, _) =>
+        {
+            poll.Stop();
+            _pinGuideWin = null;
+            RefreshTaskbarPinState();
+        };
+        _pinGuideWin = guide;
+        poll.Start();
+        guide.Show();
     }
 
     public void RefreshHotkeys()

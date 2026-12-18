@@ -119,22 +119,32 @@ internal sealed class NativeDockApp
         _dockWin.HotkeyPressed += id => { if (_hotkeyActions.TryGetValue(id, out var act)) act(); };
         _dockWin.SizeChanged += OnDockSizeChanged;
 
-        _dockWin.Show();
-        _dockWin.UpdateLayout();
-
-        var waPx = WinForms.Screen.PrimaryScreen!.WorkingArea;
-        double dpi = UiHelpers.GetDpiScale(_dockWin);
-        var area = new Rect(waPx.X / dpi, waPx.Y / dpi, waPx.Width / dpi, waPx.Height / dpi);
-
-        if (saved != null)
+        if (s.hideDock)
         {
-            _dockWin.Left = saved.Value.x;
-            _dockWin.Top = saved.Value.y;
+            // 纯任务栏图标模式下不显示浮动 Dock，但先创建句柄以保证全局快捷键正常注册
+            new WindowInteropHelper(_dockWin).EnsureHandle();
+            _dockWin.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+            if (saved != null) { _dockWin.Left = saved.Value.x; _dockWin.Top = saved.Value.y; }
         }
         else
         {
-            _dockWin.Left = area.Left + (area.Width - _dockWin.ActualWidth) / 2;
-            _dockWin.Top = area.Bottom - _dockWin.ActualHeight + 12;
+            _dockWin.Show();
+            _dockWin.UpdateLayout();
+
+            var waPx = WinForms.Screen.PrimaryScreen!.WorkingArea;
+            double dpi = UiHelpers.GetDpiScale(_dockWin);
+            var area = new Rect(waPx.X / dpi, waPx.Y / dpi, waPx.Width / dpi, waPx.Height / dpi);
+
+            if (saved != null)
+            {
+                _dockWin.Left = saved.Value.x;
+                _dockWin.Top = saved.Value.y;
+            }
+            else
+            {
+                _dockWin.Left = area.Left + (area.Width - _dockWin.ActualWidth) / 2;
+                _dockWin.Top = area.Bottom - _dockWin.ActualHeight + 12;
+            }
         }
         _dockLastWidth = _dockWin.ActualWidth;
         _dockLastHeight = _dockWin.ActualHeight;
@@ -289,7 +299,8 @@ internal sealed class NativeDockApp
     private void PollTaskbarDodge()
     {
         if (Win32Native.IsFullScreenAppActive()) return;
-        if (!_dockWin.IsVisible || _settings.Get().autoHide || _dockWin.Orient != "h")
+        var cur = _settings.Get();
+        if (cur.hideDock || !_dockWin.IsVisible || cur.autoHide || _dockWin.Orient != "h")
         {
             if (_dockDodged) RestoreDockDodge();
             return;
@@ -368,6 +379,7 @@ internal sealed class NativeDockApp
 
         if (_dockLastHoverAt == DateTime.MinValue) _dockLastHoverAt = DateTime.UtcNow;
         var s = _settings.Get();
+        if (s.hideDock || !_dockWin.IsVisible) return;
         if (!s.autoHide)
         {
             if (_dockAutoHidden) RevealDock();
@@ -549,13 +561,59 @@ internal sealed class NativeDockApp
         OpenSettings();
     }
 
+    private void ToggleGridFromTaskbar(DateTime clickUtc)
+    {
+        if (_gridWin != null && _gridWin.IsVisible)
+        {
+            _gridWin.HideAnimated();
+            return;
+        }
+        // 点任务栏固定图标时若开启了“失焦关闭”，面板可能在点击瞬间先因失焦收起，避免刚关又立刻闪开
+        if (_gridWin != null && Math.Abs((clickUtc - _gridWin.LastHiddenAt).TotalMilliseconds) < 550) return;
+        ShowGrid();
+    }
+
     private void OnSettingsBroadcast(SettingsModel s)
     {
         _dockWin.ApplySettings(s);
+        ApplyDockVisibility(s.hideDock);
         _gridWin?.ApplySettings(s);
         _settingsWin?.FillFromSettings(s);
         var hk = (s.hotkeyPanel ?? "", s.hotkeySettings ?? "", s.hotkeyScan ?? "");
         if (_registeredHotkeys != hk) RegisterShortcuts();
+    }
+
+    private void ApplyDockVisibility(bool hideDock)
+    {
+        if (hideDock)
+        {
+            HideTipNow();
+            _dockDodged = false;
+            _dockAutoHidden = false;
+            if (_dockWin.IsVisible) _dockWin.Hide();
+            return;
+        }
+        if (!_dockWin.IsVisible)
+        {
+            _dockWin.Show();
+            _dockWin.UpdateLayout();
+            var saved = LoadDockPos();
+            if (saved != null)
+            {
+                _dockWin.Left = saved.Value.x;
+                _dockWin.Top = saved.Value.y;
+            }
+            else
+            {
+                var waPx = WinForms.Screen.PrimaryScreen!.WorkingArea;
+                double dpi = UiHelpers.GetDpiScale(_dockWin);
+                var area = new Rect(waPx.X / dpi, waPx.Y / dpi, waPx.Width / dpi, waPx.Height / dpi);
+                _dockWin.Left = area.Left + (area.Width - _dockWin.ActualWidth) / 2;
+                _dockWin.Top = area.Bottom - _dockWin.ActualHeight + 12;
+            }
+            _dockLastWidth = _dockWin.ActualWidth;
+            _dockLastHeight = _dockWin.ActualHeight;
+        }
     }
 
     private void BroadcastAppsMutated()
@@ -817,15 +875,28 @@ internal sealed class NativeDockApp
         }
         bool autoOn = Win32Native.IsAutoStartEnabled(WinForms.Application.ExecutablePath);
         var s = _settings.Get();
-        bool menuDark = s.dockOpacity < 0.30 || UiHelpers.Luminance(UiHelpers.ParseHex(s.dockColor, System.Windows.Media.Colors.Black)) < 0.55;
+        bool menuDark = s.dockOpacity < 0.30 || UiHelpers.SurfaceLuminance(s.dockColor, System.Windows.Media.Colors.Black) < 0.55;
         var entries = new UiHelpers.FloatingMenuEntry[]
         {
             new("打开应用网格", ShowGrid),
             new("扫描文件夹添加应用…", () => _ = RunScanDialogAsync()),
             new("设置…", OpenSettings),
             new("刷新图标", () => { _apps.InvalidateAll(); BroadcastAppsMutated(); }),
-            new("把 Dock 拉回屏幕底部", ResetDockPosition),
+            new("把 Dock 拉回屏幕底部", () =>
+            {
+                if (_settings.Get().hideDock)
+                {
+                    var next = _settings.Set(new JsonObject { ["hideDock"] = false });
+                    OnSettingsBroadcast(next);
+                }
+                ResetDockPosition();
+            }),
             new(null, IsSeparator: true),
+            new("隐藏浮动 Dock 栏", () =>
+            {
+                var next = _settings.Set(new JsonObject { ["hideDock"] = !s.hideDock });
+                OnSettingsBroadcast(next);
+            }, Checked: s.hideDock),
             new("开机自启", () => Win32Native.SetAutoStart(!autoOn, WinForms.Application.ExecutablePath), Checked: autoOn),
             new(null, IsSeparator: true),
             new("重启 DockPad", () => { Program.RestartRequested = true; Quit(); }),
@@ -877,11 +948,14 @@ internal sealed class NativeDockApp
                     using var server = new NamedPipeServerStream("DockPadWakePipe", PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
                     await server.WaitForConnectionAsync(_pipeCts.Token);
                     using var sr = new StreamReader(server, Encoding.UTF8);
-                    _ = await sr.ReadToEndAsync();
+                    var msg = (await sr.ReadToEndAsync()).Trim();
+                    DateTime clickUtc = DateTime.UtcNow;
+                    if (msg.StartsWith("toggle:", StringComparison.OrdinalIgnoreCase) && long.TryParse(msg[7..], out var ms))
+                        clickUtc = DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime;
                     _ = _dockWin.Dispatcher.BeginInvoke(() =>
                     {
-                        if (!_dockWin.IsVisible) _dockWin.Show();
-                        ShowGrid();
+                        if (!_settings.Get().hideDock && !_dockWin.IsVisible) _dockWin.Show();
+                        ToggleGridFromTaskbar(clickUtc);
                     });
                 }
                 catch { await Task.Delay(200); }

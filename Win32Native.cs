@@ -342,6 +342,60 @@ internal static class Win32Native
         catch { return false; }
     }
 
+    // ---- 检测与尝试固定到 Windows 任务栏居中图标区 ----
+    public static bool IsPinnedToTaskbar(string currentExePath)
+    {
+        if (string.IsNullOrWhiteSpace(currentExePath)) return false;
+        try
+        {
+            var pinDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                @"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+            if (!Directory.Exists(pinDir)) return false;
+            var targetClean = Path.GetFullPath(currentExePath.Trim().Trim('"'));
+            foreach (var lnk in Directory.EnumerateFiles(pinDir, "*.lnk", SearchOption.AllDirectories))
+            {
+                var info = ReadShortcut(lnk);
+                if (info == null || string.IsNullOrWhiteSpace(info.Target)) continue;
+                try
+                {
+                    if (Path.GetFullPath(info.Target.Trim().Trim('"')).Equals(targetClean, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    public static bool TryPinToTaskbarDirect(string exePath)
+    {
+        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath)) return false;
+        try
+        {
+            var shellType = Type.GetTypeFromProgID("Shell.Application");
+            if (shellType == null) return false;
+            dynamic? shell = Activator.CreateInstance(shellType);
+            if (shell == null) return false;
+            dynamic? folder = shell.NameSpace(Path.GetDirectoryName(exePath));
+            dynamic? item = folder?.ParseName(Path.GetFileName(exePath));
+            if (item == null) return false;
+            foreach (dynamic verb in item.Verbs())
+            {
+                string name = ((string?)verb.Name ?? "").Replace("&", "");
+                if (name.Contains("固定到任务栏", StringComparison.OrdinalIgnoreCase)
+                    || name.Contains("Pin to taskbar", StringComparison.OrdinalIgnoreCase))
+                {
+                    verb.DoIt();
+                    return true;
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
+
     // ---- 读取 .lnk 快捷方式（原生 COM IShellLinkW）----
     public record ShortcutInfo(string Target, string Icon, int IconIndex, string WorkingDir);
 
