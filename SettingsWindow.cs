@@ -747,7 +747,21 @@ internal sealed class SettingsWindow : Window
 
     private void RefreshTaskbarPinState()
     {
-        bool pinned = Win32Native.IsPinnedToTaskbar(System.Windows.Forms.Application.ExecutablePath);
+        var exe = System.Windows.Forms.Application.ExecutablePath;
+        _ = Task.Run(() => Win32Native.IsPinnedToTaskbar(exe)).ContinueWith(t =>
+        {
+            if (t.IsFaulted) return;
+            bool pinned = t.Result;
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (!IsLoaded) return;
+                ApplyTaskbarPinUi(pinned);
+            });
+        });
+    }
+
+    private void ApplyTaskbarPinUi(bool pinned)
+    {
         _pinTaskbarBtn.Content = pinned ? "已固定 ✓" : "固定到任务栏";
         _pinTaskbarBtn.Style = pinned ? _btnDarkSecondary : _btnDarkPrimary;
         _pinTaskbarHint.Text = pinned
@@ -755,25 +769,20 @@ internal sealed class SettingsWindow : Window
             : "把 DockPad 固定到任务栏中间，单击图标即可开关面板";
     }
 
-    private void HandlePinToTaskbarClick()
+    private async void HandlePinToTaskbarClick()
     {
         var exe = System.Windows.Forms.Application.ExecutablePath;
-        if (Win32Native.IsPinnedToTaskbar(exe))
+        bool pinned = await Task.Run(() => Win32Native.IsPinnedToTaskbar(exe));
+        ApplyTaskbarPinUi(pinned);
+        if (pinned)
         {
-            RefreshTaskbarPinState();
             ShowToast("已在任务栏中固定；如需取消请直接右键任务栏图标");
-            return;
-        }
-        if (Win32Native.TryPinToTaskbarDirect(exe))
-        {
-            RefreshTaskbarPinState();
-            ShowToast("已固定到任务栏");
             return;
         }
         ShowTaskbarPinGuide(exe);
     }
 
-    // Windows 11 禁止程序静默写入任务栏：临时显示带图标的标准任务栏窗口，让用户直接右键任务栏图标固定
+    // Windows 10/11 禁止第三方静默写入任务栏：弹出无 Owner、ShowInTaskbar=true 的独立引导窗，让 DockPad 图标直接现身任务栏中间供右键固定
     private void ShowTaskbarPinGuide(string exePath)
     {
         if (_pinGuideWin != null)
@@ -783,7 +792,8 @@ internal sealed class SettingsWindow : Window
         }
 
         Window? guide = null;
-        var poll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
+        var poll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000) };
+        bool polling = false;
 
         var btnFolder = MakeActionBtn("打开程序文件夹", false);
         btnFolder.Margin = new Thickness(0, 0, 8, 0);
@@ -829,6 +839,7 @@ internal sealed class SettingsWindow : Window
             },
         };
 
+        // 不设 Owner（父窗为 ToolWindow+ShowInTaskbar=false，设 Owner 会导致任务栏不显示图标）
         guide = new Window
         {
             Title = "DockPad",
@@ -839,8 +850,9 @@ internal sealed class SettingsWindow : Window
             Topmost = true,
             ResizeMode = ResizeMode.NoResize,
             SizeToContent = SizeToContent.WidthAndHeight,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = Left + Math.Max(0, (ActualWidth - 392) / 2),
+            Top = Top + Math.Max(0, (ActualHeight - 230) / 2),
             FontFamily = UiHelpers.UiFont,
             Content = card,
         };
@@ -854,15 +866,22 @@ internal sealed class SettingsWindow : Window
 
         card.MouseLeftButtonDown += (_, e) => { if (e.ButtonState == MouseButtonState.Pressed) try { guide.DragMove(); } catch { } };
         guide.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { e.Handled = true; guide.Close(); } };
-        poll.Tick += (_, _) =>
+        poll.Tick += async (_, _) =>
         {
-            if (Win32Native.IsPinnedToTaskbar(exePath))
+            if (polling) return;
+            polling = true;
+            try
             {
-                poll.Stop();
-                guide.Close();
-                RefreshTaskbarPinState();
-                ShowToast("已固定到任务栏！");
+                bool pinned = await Task.Run(() => Win32Native.IsPinnedToTaskbar(exePath));
+                if (pinned && _pinGuideWin == guide)
+                {
+                    poll.Stop();
+                    guide.Close();
+                    ApplyTaskbarPinUi(true);
+                    ShowToast("已固定到任务栏！");
+                }
             }
+            finally { polling = false; }
         };
         guide.Closed += (_, _) =>
         {
