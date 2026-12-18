@@ -6,8 +6,15 @@ namespace DockPad;
 
 internal static class DataPaths
 {
-    public static string UserDataDir =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "dockpad");
+    public static string UserDataDir
+    {
+        get
+        {
+            var ov = Environment.GetEnvironmentVariable("DOCKPAD_DATA_DIR");
+            if (!string.IsNullOrWhiteSpace(ov)) return ov.Trim();
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "dockpad");
+        }
+    }
 
     public static string UserFile(string name) => Path.Combine(UserDataDir, name);
 
@@ -57,6 +64,7 @@ internal sealed class SettingsModel
     public string sortMode { get; set; } = "manual";
     public string panelColor { get; set; } = "#fafafc";
     public string appNameColor { get; set; } = "#1c1c1e";
+    public string themeGradient { get; set; } = "";
     public bool lowGpu { get; set; } = false;
     public string hotkeyPanel { get; set; } = "";
     public string hotkeySettings { get; set; } = "";
@@ -72,6 +80,8 @@ internal sealed class SettingsStore
     private static readonly HashSet<string> SortModes = new() { "manual", "recent", "name" };
 
     private SettingsModel? _cache;
+    private System.Threading.Timer? _flushTimer;
+    private readonly object _saveLock = new();
     private static string FilePath => DataPaths.UserFile("settings.json");
 
     public SettingsModel Get() => Load().Clone();
@@ -91,12 +101,34 @@ internal sealed class SettingsStore
         return s;
     }
 
-    public SettingsModel Set(JsonObject? patch)
+    public SettingsModel Set(JsonObject? patch, bool deferPersist = false)
     {
         var cur = Load();
         if (patch != null) ApplyPatch(cur, patch);
-        DataPaths.WriteJsonAtomic(FilePath, cur);
+        if (deferPersist) SchedulePersist();
+        else PersistNow();
         return cur.Clone();
+    }
+
+    public void PersistNow()
+    {
+        SettingsModel? snap;
+        lock (_saveLock)
+        {
+            _flushTimer?.Dispose();
+            _flushTimer = null;
+            snap = _cache?.Clone();
+        }
+        if (snap != null) DataPaths.WriteJsonAtomic(FilePath, snap);
+    }
+
+    private void SchedulePersist()
+    {
+        lock (_saveLock)
+        {
+            _flushTimer?.Dispose();
+            _flushTimer = new System.Threading.Timer(_ => PersistNow(), null, 200, Timeout.Infinite);
+        }
     }
 
     private static void ApplyPatch(SettingsModel s, JsonObject obj)
@@ -117,6 +149,7 @@ internal sealed class SettingsStore
         if (TryColor(obj, "panelColor", out var c3)) s.panelColor = c3;
         if (TryColor(obj, "appNameColor", out var c4)) s.appNameColor = c4;
         if (TryStr(obj, "sortMode", out var sm) && SortModes.Contains(sm)) s.sortMode = sm;
+        if (TryStr(obj, "themeGradient", out var tg)) s.themeGradient = tg == "twilight" ? "twilight" : "";
         if (TryHotkey(obj, "hotkeyPanel", out var h1)) s.hotkeyPanel = h1;
         if (TryHotkey(obj, "hotkeySettings", out var h2)) s.hotkeySettings = h2;
         if (TryHotkey(obj, "hotkeyScan", out var h3)) s.hotkeyScan = h3;
@@ -126,7 +159,7 @@ internal sealed class SettingsStore
     {
         v = 0;
         if (!o.TryGetPropertyValue(k, out var n) || n == null) return false;
-        try { v = n.GetValue<double>(); return double.IsFinite(v); } catch { return double.TryParse(n.ToString(), out v) && double.IsFinite(v); }
+        try { v = n.GetValue<double>(); return double.IsFinite(v); } catch { return double.TryParse(n.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v) && double.IsFinite(v); }
     }
 
     private static bool TryInt(JsonObject o, string k, out int v)

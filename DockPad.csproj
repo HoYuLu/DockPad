@@ -2,6 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -9,26 +10,12 @@
     <RootNamespace>DockPad</RootNamespace>
     <Product>DockPad</Product>
     <Title>DockPad</Title>
-    <Description>Windows 桌面 Dock 栏 + 可搜索应用启动面板</Description>
-    <Version>2.1.0</Version>
+    <Description>Windows 桌面 Dock 栏 + 可搜索应用启动面板（纯原生 WPF）</Description>
+    <Version>3.0.0</Version>
     <ApplicationIcon>icon.ico</ApplicationIcon>
-    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3124.44" />
-  </ItemGroup>
-
-  <!-- 仅使用 WinForms 宿主，排除未用到的 WebView2.Wpf 引用以消除 WindowsBase 版本冲突警告 -->
-  <Target Name="RemoveWebView2Wpf" BeforeTargets="ResolveAssemblyReferences">
-    <ItemGroup>
-      <Reference Remove="@(Reference)" Condition="'%(Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
-    </ItemGroup>
-  </Target>
-
-  <ItemGroup>
     <Content Include="icon.ico" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="preload-wv2.js" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="renderer\**\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -31,6 +31,25 @@ internal static class Win32Native
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT { public int Left, Top, Right, Bottom; }
 
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+    [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT { public int X, Y; }
+
+    public static double GetMonitorDpiScale(int physX, int physY)
+    {
+        try
+        {
+            var mon = MonitorFromPoint(new POINT { X = physX, Y = physY }, 2); // MONITOR_DEFAULTTONEAREST
+            if (mon != IntPtr.Zero && GetDpiForMonitor(mon, 0, out uint dx, out _) == 0 && dx >= 72)
+                return dx / 96.0;
+        }
+        catch { }
+        return 1.0;
+    }
     [DllImport("user32.dll")] public static extern bool ReleaseCapture();
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
@@ -45,7 +64,10 @@ internal static class Win32Native
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
+    [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
+    [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr hObject);
     [DllImport("dwmapi.dll")] public static extern int DwmExtendFrameIntoClientArea(IntPtr hWnd, ref MARGINS margins);
     [DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int state);
 
@@ -136,6 +158,60 @@ internal static class Win32Native
         return set.ToList();
     }
 
+    public static List<IntPtr> FindProcessWindows(string procName)
+    {
+        var list = new List<IntPtr>();
+        if (string.IsNullOrWhiteSpace(procName)) return list;
+        var pids = new HashSet<uint>();
+        try
+        {
+            foreach (var p in Process.GetProcessesByName(procName))
+            {
+                try { pids.Add((uint)p.Id); } finally { p.Dispose(); }
+            }
+        }
+        catch { return list; }
+        if (pids.Count == 0) return list;
+
+        EnumWindows((h, _) =>
+        {
+            if (!IsWindowVisible(h)) return true;
+            GetWindowThreadProcessId(h, out uint pid);
+            if (!pids.Contains(pid)) return true;
+            int ex = GetWindowLong(h, -20);
+            if ((ex & WS_EX_TOOLWINDOW) != 0) return true;
+            if (GetWindowRect(h, out var r) && (r.Right - r.Left) >= 80 && (r.Bottom - r.Top) >= 60)
+                list.Add(h);
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+
+    public static bool ActivateOrToggleProcessByName(string procName)
+    {
+        var wins = FindProcessWindows(procName);
+        if (wins.Count == 0) return ActivateProcessByName(procName);
+        var fg = GetForegroundWindow();
+        // 如果当前焦点就是该应用的唯一窗口，最小化它；否则把目标窗口切到前台
+        if (wins.Count == 1 && wins[0] == fg && !IsIconic(fg))
+        {
+            ShowWindow(fg, 6); // SW_MINIMIZE
+            return true;
+        }
+        var target = wins.FirstOrDefault(h => h != fg) is IntPtr alt && alt != IntPtr.Zero ? alt : wins[0];
+        if (IsIconic(target)) ShowWindow(target, 9); // SW_RESTORE
+        return SetForegroundWindow(target);
+    }
+
+    public static bool CloseProcessWindows(string procName)
+    {
+        var wins = FindProcessWindows(procName);
+        if (wins.Count == 0) return false;
+        const int WM_CLOSE = 0x0010;
+        foreach (var h in wins) SendMessage(h, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+        return true;
+    }
+
     public static bool ActivateProcessByName(string procName)
     {
         if (string.IsNullOrWhiteSpace(procName)) return false;
@@ -158,10 +234,10 @@ internal static class Win32Native
         return false;
     }
 
-    // ---- 原生窗口缩略图（PrintWindow PW_RENDERFULLCONTENT，替代失效的 WGC）----
-    public static string CaptureWindowThumb(string procName, int maxW = 420, int maxH = 260)
+    // ---- 原生窗口缩略图（PrintWindow PW_RENDERFULLCONTENT）----
+    public static System.Windows.Media.Imaging.BitmapSource? CaptureWindowBitmapSource(string procName, int maxW = 420, int maxH = 260)
     {
-        if (string.IsNullOrWhiteSpace(procName)) return "";
+        if (string.IsNullOrWhiteSpace(procName)) return null;
         try
         {
             IntPtr hwnd = IntPtr.Zero;
@@ -170,26 +246,22 @@ internal static class Win32Native
                 try
                 {
                     var h = p.MainWindowHandle;
-                    if (h != IntPtr.Zero && IsWindowVisible(h) && !IsIconic(h))
-                    {
-                        hwnd = h;
-                        break;
-                    }
+                    if (h != IntPtr.Zero && IsWindowVisible(h) && !IsIconic(h)) { hwnd = h; break; }
                 }
                 finally { p.Dispose(); }
             }
-            if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out var r)) return "";
+            if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out var r)) return null;
             int w = r.Right - r.Left, hgt = r.Bottom - r.Top;
-            if (w < 40 || hgt < 40 || w > 8192 || hgt > 8192) return "";
+            if (w < 40 || hgt < 40 || w > 8192 || hgt > 8192) return null;
 
             using var full = new System.Drawing.Bitmap(w, hgt, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
             using (var g = System.Drawing.Graphics.FromImage(full))
             {
                 var hdc = g.GetHdc();
                 bool ok;
-                try { ok = PrintWindow(hwnd, hdc, 2); } // PW_RENDERFULLCONTENT = 2
+                try { ok = PrintWindow(hwnd, hdc, 2); }
                 finally { g.ReleaseHdc(hdc); }
-                if (!ok) return "";
+                if (!ok) return null;
             }
             double k = Math.Min(1.0, Math.Min((double)maxW / w, (double)maxH / hgt));
             int tw = Math.Max(1, (int)Math.Round(w * k));
@@ -200,11 +272,18 @@ internal static class Win32Native
                 g2.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
                 g2.DrawImage(full, 0, 0, tw, th);
             }
-            using var ms = new MemoryStream();
-            scaled.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
-            return "data:image/png;base64," + Convert.ToBase64String(ms.ToArray());
+            var hBmp = scaled.GetHbitmap();
+            try
+            {
+                var src = System.Windows.Interop.Imaging.CreateBitmapSourceFromHBitmap(
+                    hBmp, IntPtr.Zero, System.Windows.Int32Rect.Empty,
+                    System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
+                src.Freeze();
+                return src;
+            }
+            finally { DeleteObject(hBmp); }
         }
-        catch { return ""; }
+        catch { return null; }
     }
 
     public static bool RevealInExplorer(string targetPath)
@@ -242,6 +321,14 @@ internal static class Win32Native
         catch { return null; }
     }
 
+    public static bool IsAutoStartEnabled(string currentExePath)
+    {
+        var raw = GetAutoStartRaw();
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        var clean = raw.Trim().Trim('"');
+        return clean.Equals(currentExePath.Trim().Trim('"'), StringComparison.OrdinalIgnoreCase);
+    }
+
     public static bool SetAutoStart(bool enabled, string exePath)
     {
         try
@@ -260,9 +347,10 @@ internal static class Win32Native
 
     public static ShortcutInfo? ReadShortcut(string lnkPath)
     {
+        IShellLinkW? link = null;
         try
         {
-            var link = (IShellLinkW)new ShellLink();
+            link = (IShellLinkW)new ShellLink();
             ((IPersistFile)link).Load(lnkPath, 0);
             var target = new StringBuilder(1024);
             link.GetPath(target, target.Capacity, IntPtr.Zero, 0);
@@ -273,6 +361,7 @@ internal static class Win32Native
             return new ShortcutInfo(target.ToString(), icon.ToString(), idx, cwd.ToString());
         }
         catch { return null; }
+        finally { if (link != null) try { Marshal.ReleaseComObject(link); } catch { } }
     }
 
     [ComImport, Guid("00021401-0000-0000-C000-000000000046")]

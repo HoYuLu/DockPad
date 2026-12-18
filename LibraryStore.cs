@@ -158,7 +158,7 @@ internal sealed class LibraryStore
 
     public bool TouchApp(string appPath)
     {
-        var a = Ensure().apps.FirstOrDefault(x => x.path == appPath);
+        var a = Ensure().apps.FirstOrDefault(x => x.path.Equals(appPath, StringComparison.OrdinalIgnoreCase));
         if (a == null) return false;
         a.lastUsed = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         Persist();
@@ -168,7 +168,7 @@ internal sealed class LibraryStore
     public (bool ok, string? name, string? error) AddExeApp(string exePath, string? displayName = null, string? group = null)
     {
         var lib = Ensure();
-        var p = (exePath ?? "").Trim();
+        var p = (exePath ?? "").Trim().Trim('"').Trim();
         if (string.IsNullOrEmpty(p)) return (false, null, "路径为空");
         if (!File.Exists(p)) return (false, null, "文件不存在");
         if (!p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return (false, null, "不是 exe 文件");
@@ -188,7 +188,7 @@ internal sealed class LibraryStore
     public (bool ok, string? error) AddApp(string filePath, string? group = null)
     {
         var lib = Ensure();
-        var p = (filePath ?? "").Trim();
+        var p = (filePath ?? "").Trim().Trim('"').Trim();
         if (string.IsNullOrEmpty(p)) return (false, "路径为空");
         if (!File.Exists(p)) return (false, "文件不存在");
         var ext = Path.GetExtension(p).ToLowerInvariant();
@@ -209,20 +209,34 @@ internal sealed class LibraryStore
     {
         var lib = Ensure();
         int before = lib.apps.Count;
-        lib.apps.RemoveAll(a => a.path == appPath);
+        lib.apps.RemoveAll(a => a.path.Equals(appPath, StringComparison.OrdinalIgnoreCase));
         if (lib.apps.Count == before) return (false, "库里没有这个应用");
         for (int i = 0; i < lib.apps.Count; i++) lib.apps[i].order = i;
         Persist();
         return (true, null);
     }
 
+    public int RemoveApps(IEnumerable<string> appPaths)
+    {
+        var set = new HashSet<string>(appPaths ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+        if (set.Count == 0) return 0;
+        var lib = Ensure();
+        int removed = lib.apps.RemoveAll(a => set.Contains(a.path));
+        if (removed > 0)
+        {
+            for (int i = 0; i < lib.apps.Count; i++) lib.apps[i].order = i;
+            Persist();
+        }
+        return removed;
+    }
+
     public (bool ok, string? error) UpdateAppPath(string appPath, string newPath)
     {
         var lib = Ensure();
-        var target = (newPath ?? "").Trim();
+        var target = (newPath ?? "").Trim().Trim('"').Trim();
         if (string.IsNullOrEmpty(target)) return (false, "路径不能为空");
         if (!File.Exists(target)) return (false, "新路径不存在：" + target);
-        var a = lib.apps.FirstOrDefault(x => x.path == appPath);
+        var a = lib.apps.FirstOrDefault(x => x.path.Equals(appPath, StringComparison.OrdinalIgnoreCase));
         if (a == null) return (false, "库里没有这个应用");
         if (lib.apps.Any(x => x != a && x.path.Equals(target, StringComparison.OrdinalIgnoreCase)))
             return (false, "库里已经有这个路径了");
@@ -233,7 +247,7 @@ internal sealed class LibraryStore
 
     public (bool ok, string? name, string? error) Rename(string appPath, string newName)
     {
-        var a = Ensure().apps.FirstOrDefault(x => x.path == appPath);
+        var a = Ensure().apps.FirstOrDefault(x => x.path.Equals(appPath, StringComparison.OrdinalIgnoreCase));
         if (a == null) return (false, null, "库里没有这个应用");
         var t = (newName ?? "").Trim();
         a.name = string.IsNullOrEmpty(t) ? a.origName : t;
@@ -241,17 +255,29 @@ internal sealed class LibraryStore
         return (true, a.name, null);
     }
 
+    // 仅在子集原本占据的槽位内重排，避免分类/搜索视图下拖拽把子集整体顶到「全部」最前
     public void SetOrder(List<string> paths)
     {
         var lib = Ensure();
-        var rank = new Dictionary<string, int>();
-        for (int i = 0; i < paths.Count; i++) rank.TryAdd(paths[i], i);
-        int next = paths.Count;
-        foreach (var a in lib.apps.Where(x => !rank.ContainsKey(x.path)).OrderBy(x => x.order))
-            rank[a.path] = next++;
-        lib.apps.Sort((a, b) =>
-            (rank.TryGetValue(a.path, out var ra) ? ra : int.MaxValue)
-            .CompareTo(rank.TryGetValue(b.path, out var rb) ? rb : int.MaxValue));
+        var ordered = new List<LibraryApp>();
+        var byPath = new Dictionary<string, LibraryApp>(StringComparer.OrdinalIgnoreCase);
+        foreach (var a in lib.apps) byPath.TryAdd(a.path, a);
+
+        var subsetSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in paths)
+        {
+            if (byPath.TryGetValue(p, out var hit) && subsetSet.Add(hit.path))
+                ordered.Add(hit);
+        }
+        if (ordered.Count <= 1) return;
+
+        var slots = new List<int>(ordered.Count);
+        for (int i = 0; i < lib.apps.Count; i++)
+            if (subsetSet.Contains(lib.apps[i].path)) slots.Add(i);
+
+        for (int i = 0; i < slots.Count && i < ordered.Count; i++)
+            lib.apps[slots[i]] = ordered[i];
+
         for (int i = 0; i < lib.apps.Count; i++) lib.apps[i].order = i;
         Persist();
     }
@@ -272,13 +298,29 @@ internal sealed class LibraryStore
     public (bool ok, string? group, string? error) SetGroup(string appPath, string group)
     {
         var lib = Ensure();
-        var a = lib.apps.FirstOrDefault(x => x.path == appPath);
+        var a = lib.apps.FirstOrDefault(x => x.path.Equals(appPath, StringComparison.OrdinalIgnoreCase));
         if (a == null) return (false, null, "库里没有这个应用");
         var target = string.IsNullOrWhiteSpace(group) ? RootGroup : group.Trim();
         if (target != RootGroup && !lib.groups.Contains(target)) return (false, null, "目标分类不存在");
         a.group = target;
         Persist();
         return (true, target, null);
+    }
+
+    public int SetGroupBatch(IEnumerable<string> appPaths, string group)
+    {
+        var set = new HashSet<string>(appPaths ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+        if (set.Count == 0) return 0;
+        var lib = Ensure();
+        var target = string.IsNullOrWhiteSpace(group) ? RootGroup : group.Trim();
+        if (target != RootGroup && !lib.groups.Contains(target)) return 0;
+        int moved = 0;
+        foreach (var a in lib.apps)
+        {
+            if (set.Contains(a.path) && a.group != target) { a.group = target; moved++; }
+        }
+        if (moved > 0) Persist();
+        return moved;
     }
 
     public (bool ok, int moved, string? error) RemoveGroup(string name)
@@ -545,7 +587,7 @@ internal sealed class LibraryStore
             {
                 var old = lib.apps.FirstOrDefault(a => (a.origName ?? "").Equals(orig, StringComparison.OrdinalIgnoreCase))
                           ?? lib.apps.FirstOrDefault(a => a.path.Equals(fp, StringComparison.OrdinalIgnoreCase));
-                var r = ReplaceExisting(fp, orig, null, old?.path);
+                var r = ReplaceExisting(fp, orig, name, old?.path);
                 if (r.ok) { replaced++; if (r.oldPath != null) migrated.Add((r.oldPath, fp)); }
                 else skipped++;
                 continue;
@@ -622,18 +664,10 @@ internal sealed class LibraryStore
         }
         var chosen = new List<ExeEntry>();
         var rootName = Path.GetFileName(dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-        if (groups.TryGetValue("__root__", out var rootList))
+        foreach (var kv in groups)
         {
-            var one = PickMain(rootList, rootName);
+            var one = PickMain(kv.Value, kv.Key == "__root__" ? rootName : kv.Key);
             if (one != null) chosen.Add(one);
-        }
-        else
-        {
-            foreach (var kv in groups)
-            {
-                var one = PickMain(kv.Value, kv.Key == "__root__" ? rootName : kv.Key);
-                if (one != null) chosen.Add(one);
-            }
         }
         var raw = chosen.Select(x => (x.Path, "__root__")).ToList();
         var (fresh, conflicts) = ClassifyScan(raw, "__root__");

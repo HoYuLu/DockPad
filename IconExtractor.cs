@@ -11,10 +11,11 @@ namespace DockPad;
 internal sealed class IconExtractor
 {
     private const int IconCacheVersion = 6;
-    private const int IconEdge = 192;
+    private const int IconEdge = 128;
     private static readonly HashSet<string> ImageExts = new(StringComparer.OrdinalIgnoreCase)
         { ".ico", ".png", ".jpg", ".jpeg", ".webp", ".bmp" };
     private static readonly Regex UrlIconRe = new(@"^\s*IconFile\s*=\s*(.+)$", RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.Compiled);
+    private static readonly Regex UrlIconIdxRe = new(@"^\s*IconIndex\s*=\s*(-?\d+)", RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.Compiled);
     private static readonly Regex IndexSuffixRe = new(@",\s*-?\d+\s*$", RegexOptions.Compiled);
 
     private Dictionary<string, string>? _custom;
@@ -35,15 +36,21 @@ internal sealed class IconExtractor
     public Dictionary<string, string> LoadCustomIcons()
     {
         if (_custom != null) return _custom;
-        try { _custom = JsonSerializer.Deserialize<Dictionary<string, string>>(DataPaths.ReadTextSafe(CustomIconsFile)) ?? new(); }
-        catch { _custom = new(); }
+        try
+        {
+            var raw = JsonSerializer.Deserialize<Dictionary<string, string>>(DataPaths.ReadTextSafe(CustomIconsFile));
+            _custom = raw != null
+                ? new Dictionary<string, string>(raw, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
+        catch { _custom = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); }
         return _custom;
     }
 
-    public void SetCustomIcon(string appPath, string? url)
+    public void SetCustomIcon(string appPath, string? iconRef)
     {
         var map = LoadCustomIcons();
-        if (!string.IsNullOrEmpty(url)) map[appPath] = url;
+        if (!string.IsNullOrEmpty(iconRef)) map[appPath] = iconRef;
         else map.Remove(appPath);
         DataPaths.WriteJsonAtomic(CustomIconsFile, map, indented: false);
     }
@@ -53,10 +60,9 @@ internal sealed class IconExtractor
         Directory.CreateDirectory(IconsDir);
         var fileName = $"custom-{HashKey(appPath + "|" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())}.png";
         var full = Path.Combine(IconsDir, fileName);
-        if (!SaveImageFileAsPng(imagePath, full, 256)) return "";
-        var url = "https://icons.dockpad/" + fileName;
-        SetCustomIcon(appPath, url);
-        return url;
+        if (!SaveImageFileAsPng(imagePath, full, 192)) return "";
+        SetCustomIcon(appPath, full);
+        return full;
     }
 
     public void MigrateCustomIcon(string oldPath, string newPath)
@@ -67,11 +73,6 @@ internal sealed class IconExtractor
             map[newPath] = v;
             DataPaths.WriteJsonAtomic(CustomIconsFile, map, indented: false);
         }
-    }
-
-    public void FlushAndReleaseDisk()
-    {
-        // 图标已按独立 PNG 文件落盘，主进程不再常驻大字典
     }
 
     public void ClearCache()
@@ -94,15 +95,19 @@ internal sealed class IconExtractor
     public string GetIconCached(string filePath, long mtimeMs)
     {
         var custom = LoadCustomIcons();
-        if (custom.TryGetValue(filePath, out var ci) && !string.IsNullOrEmpty(ci)) return ci;
+        if (custom.TryGetValue(filePath, out var ci) && !string.IsNullOrEmpty(ci))
+        {
+            bool isRemoteOrData = ci.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                                  || ci.StartsWith("data:", StringComparison.OrdinalIgnoreCase);
+            if (isRemoteOrData || File.Exists(ci)) return ci;
+        }
 
         Directory.CreateDirectory(IconsDir);
         var fileName = $"{HashKey($"{IconCacheVersion}|{filePath.ToLowerInvariant()}|{mtimeMs}")}.png";
         var full = Path.Combine(IconsDir, fileName);
-        if (File.Exists(full)) return "https://icons.dockpad/" + fileName;
+        if (File.Exists(full)) return full;
 
-        if (ExtractIconToPng(filePath, full)) return "https://icons.dockpad/" + fileName;
-        return "";
+        return ExtractIconToPng(filePath, full) ? full : "";
     }
 
     public string ExtractIcon(string filePath)
@@ -142,11 +147,15 @@ internal sealed class IconExtractor
         {
             try
             {
-                var m = UrlIconRe.Match(File.ReadAllText(filePath));
+                var txt = File.ReadAllText(filePath);
+                var m = UrlIconRe.Match(txt);
                 if (m.Success)
                 {
                     var p = m.Groups[1].Value.Trim().Trim('"');
-                    if (File.Exists(p)) sources.Add((p, 0));
+                    int idx = 0;
+                    var im = UrlIconIdxRe.Match(txt);
+                    if (im.Success) int.TryParse(im.Groups[1].Value, out idx);
+                    if (File.Exists(p)) sources.Add((p, idx));
                 }
             }
             catch { }
@@ -162,7 +171,7 @@ internal sealed class IconExtractor
         return false;
     }
 
-    public static bool SaveBitmapAsPng(Bitmap bmp, string destPng, int maxEdge = IconEdge)
+    private static bool SaveBitmapAsPng(Bitmap bmp, string destPng, int maxEdge = IconEdge)
     {
         int edge = Math.Max(bmp.Width, bmp.Height);
         if (edge <= 0) return false;
@@ -180,40 +189,17 @@ internal sealed class IconExtractor
             g.SmoothingMode = SmoothingMode.HighQuality;
             g.DrawImage(bmp, 0, 0, w, h);
         }
+        var tmp = destPng + ".tmp";
         try
         {
-            var tmp = destPng + ".tmp";
             target.Save(tmp, ImageFormat.Png);
             File.Move(tmp, destPng, true);
             return true;
         }
-        catch { return false; }
-        finally { if (disposeTarget) target.Dispose(); }
-    }
-
-    public static string BitmapToDataUrl(Bitmap bmp, int maxEdge = IconEdge)
-    {
-        int edge = Math.Max(bmp.Width, bmp.Height);
-        if (edge <= 0) return "";
-        Bitmap target = bmp;
-        bool disposeTarget = false;
-        if (edge > maxEdge)
+        catch
         {
-            double k = (double)maxEdge / edge;
-            int w = Math.Max(1, (int)Math.Round(bmp.Width * k));
-            int h = Math.Max(1, (int)Math.Round(bmp.Height * k));
-            target = new Bitmap(w, h, PixelFormat.Format32bppArgb);
-            disposeTarget = true;
-            using var g = Graphics.FromImage(target);
-            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            g.SmoothingMode = SmoothingMode.HighQuality;
-            g.DrawImage(bmp, 0, 0, w, h);
-        }
-        try
-        {
-            using var ms = new MemoryStream();
-            target.Save(ms, ImageFormat.Png);
-            return "data:image/png;base64," + Convert.ToBase64String(ms.ToArray());
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            return false;
         }
         finally { if (disposeTarget) target.Dispose(); }
     }
@@ -232,7 +218,32 @@ internal sealed class IconExtractor
             using var bmp2 = new Bitmap(img);
             return SaveBitmapAsPng(bmp2, destPng, maxEdge);
         }
-        catch { return false; }
+        catch
+        {
+            // GDI+ 不支持 .webp 等格式，降级用 WPF/WIC 解码再转存 PNG
+            try
+            {
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                var dec = System.Windows.Media.Imaging.BitmapDecoder.Create(fs,
+                    System.Windows.Media.Imaging.BitmapCreateOptions.PreservePixelFormat,
+                    System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+                var frame = dec.Frames.OrderByDescending(f => f.PixelWidth * f.PixelHeight).First();
+                System.Windows.Media.Imaging.BitmapSource src = frame;
+                int edge = Math.Max(frame.PixelWidth, frame.PixelHeight);
+                if (edge > maxEdge && edge > 0)
+                {
+                    double k = (double)maxEdge / edge;
+                    src = new System.Windows.Media.Imaging.TransformedBitmap(frame, new System.Windows.Media.ScaleTransform(k, k));
+                }
+                var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(src));
+                var tmp = destPng + ".tmp";
+                using (var outFs = File.Create(tmp)) enc.Save(outFs);
+                File.Move(tmp, destPng, true);
+                return true;
+            }
+            catch { return false; }
+        }
     }
 
     private static bool SaveSourceToPng(string target, int iconIndex, string destPng)

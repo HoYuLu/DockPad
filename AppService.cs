@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Windows.Media.Imaging;
 
 namespace DockPad;
 
@@ -12,6 +13,7 @@ internal sealed class AppItemDto
     public string group { get; set; } = "";
     public bool missing { get; set; }
     public long lastUsed { get; set; }
+    public string? SearchKey { get; set; }
 }
 
 internal sealed class PinnedItemDto
@@ -31,29 +33,7 @@ internal sealed class AppService
     private List<string>? _dockItems;
     private bool _dockItemsLoaded;
     private List<string>? _dockOrder;
-    private readonly Dictionary<string, (string dataUrl, long ts)> _thumbCache = new(StringComparer.OrdinalIgnoreCase);
-
-    public string WindowThumbFor(string appPath)
-    {
-        var proc = ExeOf(appPath);
-        if (string.IsNullOrEmpty(proc)) return "";
-        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        lock (_thumbCache)
-        {
-            if (_thumbCache.TryGetValue(proc, out var hit) && now - hit.ts < 1500) return hit.dataUrl;
-        }
-        var url = Win32Native.CaptureWindowThumb(proc, 420, 260);
-        lock (_thumbCache)
-        {
-            if (_thumbCache.Count >= 10)
-            {
-                var oldest = _thumbCache.OrderBy(kv => kv.Value.ts).First().Key;
-                _thumbCache.Remove(oldest);
-            }
-            _thumbCache[proc] = (url, now);
-        }
-        return url;
-    }
+    private readonly Dictionary<string, (BitmapSource? img, long ts)> _thumbCache = new(StringComparer.OrdinalIgnoreCase);
 
     private static string DockItemsFile => DataPaths.UserFile("dock-items.json");
     private static string DockOrderFile => DataPaths.UserFile("dock-order.json");
@@ -65,6 +45,30 @@ internal sealed class AppService
         _appsCache = null;
         Library.Invalidate();
         Icons.ClearCache();
+        UiHelpers.ClearIconCache();
+        lock (_thumbCache) _thumbCache.Clear();
+    }
+
+    public BitmapSource? WindowThumbFor(string appPath)
+    {
+        var proc = ExeOf(appPath);
+        if (string.IsNullOrEmpty(proc)) return null;
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        lock (_thumbCache)
+        {
+            if (_thumbCache.TryGetValue(proc, out var hit) && now - hit.ts < 1500) return hit.img;
+        }
+        var img = Win32Native.CaptureWindowBitmapSource(proc, 400, 240);
+        lock (_thumbCache)
+        {
+            if (_thumbCache.Count >= 8)
+            {
+                var oldest = _thumbCache.OrderBy(kv => kv.Value.ts).First().Key;
+                _thumbCache.Remove(oldest);
+            }
+            _thumbCache[proc] = (img, now);
+        }
+        return img;
     }
 
     public List<string>? LoadDockItems()
@@ -102,14 +106,14 @@ internal sealed class AppService
 
     public void MigratePath(string oldPath, string newPath)
     {
-        if (string.IsNullOrEmpty(oldPath) || string.IsNullOrEmpty(newPath) || oldPath == newPath) return;
+        if (string.IsNullOrEmpty(oldPath) || string.IsNullOrEmpty(newPath) || oldPath.Equals(newPath, StringComparison.OrdinalIgnoreCase)) return;
         Icons.MigrateCustomIcon(oldPath, newPath);
         var items = LoadDockItems();
-        if (items != null && items.Contains(oldPath))
-            SaveDockItems(items.Select(p => p == oldPath ? newPath : p).ToList());
+        if (items != null && items.Any(p => p.Equals(oldPath, StringComparison.OrdinalIgnoreCase)))
+            SaveDockItems(items.Select(p => p.Equals(oldPath, StringComparison.OrdinalIgnoreCase) ? newPath : p).ToList());
         var order = LoadDockOrder();
-        if (order.Contains(oldPath))
-            SaveDockOrder(order.Select(p => p == oldPath ? newPath : p).ToList());
+        if (order.Any(p => p.Equals(oldPath, StringComparison.OrdinalIgnoreCase)))
+            SaveDockOrder(order.Select(p => p.Equals(oldPath, StringComparison.OrdinalIgnoreCase) ? newPath : p).ToList());
     }
 
     public static string ExeOf(string shortcutPath)
@@ -120,11 +124,17 @@ internal sealed class AppService
             var sc = Win32Native.ReadShortcut(shortcutPath);
             if (sc != null)
             {
+                var targetExe = sc.Target;
+                var targetBase = Path.GetFileNameWithoutExtension(targetExe ?? "").ToLowerInvariant();
                 var iconExe = IconExtractor.StripIconIndex(sc.Icon);
-                if (!string.IsNullOrEmpty(iconExe) && iconExe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                // 优先采用快捷方式真正的 Target（排除 Squirrel Update.exe 等引导壳），否则退回 IconFile
+                if (!string.IsNullOrEmpty(targetExe) && targetExe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                    && targetBase != "update" && targetBase != "cmd" && targetBase != "wscript")
+                    target = targetExe;
+                else if (!string.IsNullOrEmpty(iconExe) && iconExe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                     target = iconExe;
-                else if (!string.IsNullOrEmpty(sc.Target))
-                    target = sc.Target;
+                else if (!string.IsNullOrEmpty(targetExe))
+                    target = targetExe;
             }
         }
         return Path.GetFileNameWithoutExtension(target).ToLowerInvariant();
@@ -156,25 +166,33 @@ internal sealed class AppService
                 lastUsed = item.lastUsed,
             });
         }
-        Icons.FlushAndReleaseDisk();
         _appsCache = list;
         return list;
     }
 
     public List<PinnedItemDto> BuildPinned()
     {
-        var all = BuildApps();
+        // 只给固定在 Dock 上的那几个条目提取图标，启动时不提前扫描整个应用库
+        var libApps = Library.GetApps();
         var custom = LoadDockItems();
         var result = new List<PinnedItemDto>();
+
+        string IconFor(string p)
+        {
+            if (!File.Exists(p)) return "";
+            long mt = 0;
+            try { mt = new DateTimeOffset(File.GetLastWriteTimeUtc(p)).ToUnixTimeMilliseconds(); } catch { }
+            return Icons.GetIconCached(p, mt);
+        }
 
         if (custom != null)
         {
             foreach (var p in custom)
             {
-                var hit = all.FirstOrDefault(a => a.path == p);
+                var hit = libApps.FirstOrDefault(a => a.path.Equals(p, StringComparison.OrdinalIgnoreCase));
                 if (hit != null)
                 {
-                    result.Add(new PinnedItemDto { name = hit.name, path = hit.path, icon = hit.icon, proc = ExeOf(hit.path) });
+                    result.Add(new PinnedItemDto { name = hit.name, path = hit.path, icon = IconFor(hit.path), proc = ExeOf(hit.path) });
                 }
                 else if (File.Exists(p))
                 {
@@ -182,7 +200,7 @@ internal sealed class AppService
                     {
                         name = Path.GetFileNameWithoutExtension(p),
                         path = p,
-                        icon = Icons.ExtractIcon(p),
+                        icon = IconFor(p),
                         proc = ExeOf(p),
                     });
                 }
@@ -199,11 +217,11 @@ internal sealed class AppService
             };
             foreach (var (label, re, fb) in defaults)
             {
-                var hit = all.FirstOrDefault(a => re.IsMatch(a.origName));
+                var hit = libApps.FirstOrDefault(a => re.IsMatch(a.origName));
                 if (hit != null)
-                    result.Add(new PinnedItemDto { name = hit.name, path = hit.path, icon = hit.icon, proc = ExeOf(hit.path) });
+                    result.Add(new PinnedItemDto { name = hit.name, path = hit.path, icon = IconFor(hit.path), proc = ExeOf(hit.path) });
                 else if (fb != null && File.Exists(fb))
-                    result.Add(new PinnedItemDto { name = label, path = fb, icon = Icons.ExtractIcon(fb), proc = ExeOf(fb) });
+                    result.Add(new PinnedItemDto { name = label, path = fb, icon = IconFor(fb), proc = ExeOf(fb) });
             }
         }
 
@@ -212,8 +230,8 @@ internal sealed class AppService
         {
             result.Sort((a, b) =>
             {
-                int ia = order.IndexOf(a.path);
-                int ib = order.IndexOf(b.path);
+                int ia = order.FindIndex(p => p.Equals(a.path, StringComparison.OrdinalIgnoreCase));
+                int ib = order.FindIndex(p => p.Equals(b.path, StringComparison.OrdinalIgnoreCase));
                 if (ia < 0 && ib < 0) return 0;
                 if (ia < 0) return 1;
                 if (ib < 0) return -1;
@@ -228,7 +246,7 @@ internal sealed class AppService
     public List<string> AddToDock(string appPath)
     {
         var list = LoadDockItems()?.ToList() ?? GetDockPaths();
-        if (!string.IsNullOrEmpty(appPath) && !list.Contains(appPath)) list.Add(appPath);
+        if (!string.IsNullOrEmpty(appPath) && !list.Any(p => p.Equals(appPath, StringComparison.OrdinalIgnoreCase))) list.Add(appPath);
         SaveDockItems(list);
         return list;
     }
@@ -236,7 +254,7 @@ internal sealed class AppService
     public List<string> RemoveFromDock(string appPath)
     {
         var list = LoadDockItems()?.ToList() ?? GetDockPaths();
-        list.RemoveAll(p => p == appPath);
+        list.RemoveAll(p => p.Equals(appPath, StringComparison.OrdinalIgnoreCase));
         SaveDockItems(list);
         return list;
     }
@@ -246,21 +264,9 @@ internal sealed class AppService
         bool ok = Library.TouchApp(appPath);
         if (ok && _appsCache != null)
         {
-            var hit = _appsCache.FirstOrDefault(a => a.path == appPath);
+            var hit = _appsCache.FirstOrDefault(a => a.path.Equals(appPath, StringComparison.OrdinalIgnoreCase));
             if (hit != null) hit.lastUsed = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         }
         return ok;
-    }
-
-    public object GetLibraryInfo()
-    {
-        var lib = Library.Ensure();
-        return new
-        {
-            apps = lib.apps.Count,
-            groups = lib.groups.ToList(),
-            file = LibraryStore.LibraryFile,
-            legacyDir = LibraryStore.LegacyDir,
-        };
     }
 }

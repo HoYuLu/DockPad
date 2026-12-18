@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Text;
+using System.Windows;
 
 namespace DockPad;
 
@@ -11,7 +12,7 @@ internal static class Program
     [STAThread]
     private static void Main()
     {
-        var mutex = new Mutex(true, @"Local\DockPadWv2SingleInstance", out bool createdNew);
+        var mutex = new Mutex(true, @"Local\DockPadNativeSingleInstance", out bool createdNew);
         if (!createdNew)
         {
             mutex.Dispose();
@@ -30,8 +31,10 @@ internal static class Program
 
         try
         {
-            ApplicationConfiguration.Initialize();
-            Application.Run(new DockApp());
+            var app = new System.Windows.Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            var controller = new NativeDockApp();
+            app.Startup += (_, _) => controller.Start();
+            app.Run();
         }
         finally
         {
@@ -39,10 +42,9 @@ internal static class Program
             mutex.Dispose();
         }
 
-        // 在互斥锁完全释放后再拉起新进程，避免重启瞬间撞上单实例锁
         if (RestartRequested)
         {
-            try { Process.Start(new ProcessStartInfo(Application.ExecutablePath) { UseShellExecute = true }); }
+            try { Process.Start(new ProcessStartInfo(System.Windows.Forms.Application.ExecutablePath) { UseShellExecute = true }); }
             catch { }
         }
     }
